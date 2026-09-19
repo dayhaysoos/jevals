@@ -1721,6 +1721,18 @@ try {
       .innerText(),
     "0 means perfect · 1 means confidently wrong",
   );
+  assert.deepEqual(await p.locator("#case-diagnosis h4").allTextContents(), [
+    "Case input",
+    "Evaluation setup",
+  ]);
+  assert.deepEqual(
+    await p.locator(".diagnosis-context-facts dt").allTextContents(),
+    ["Model", "Yes threshold"],
+  );
+  assert.equal(
+    await p.locator(".diagnosis-context summary").innerText(),
+    "Show saved prompt and criteria",
+  );
   assert.ok(
     (await p
       .locator(".noul-grid-scroll")

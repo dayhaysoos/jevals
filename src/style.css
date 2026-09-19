@@ -953,7 +953,7 @@ footer {
 }
 .case-diagnosis-empty h3,
 .case-diagnosis-heading h3,
-.diagnosis-detail-grid h4 {
+.diagnosis-detail-stack h4 {
   margin: 0;
 }
 .case-diagnosis-empty p {
@@ -1037,38 +1037,57 @@ footer {
   color: #4d4d4d;
   font-size: 12px;
 }
-.diagnosis-detail-grid {
+.diagnosis-detail-stack {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
-  gap: 28px;
+  gap: 24px;
   margin-top: 24px;
 }
-.diagnosis-detail-grid h4 {
+.diagnosis-detail-stack h4 {
   font-size: 13px;
 }
 .case-diagnosis-state,
-.diagnosis-detail-grid details dl {
+.diagnosis-context-facts,
+.diagnosis-context details dl {
   margin: 10px 0 0;
 }
 .case-diagnosis-state > div,
-.diagnosis-detail-grid details dl > div {
+.diagnosis-context-facts > div,
+.diagnosis-context details dl > div {
   display: grid;
-  grid-template-columns: minmax(110px, 0.32fr) minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(150px, 0.24fr) minmax(0, 1fr);
+  gap: 20px;
   padding: 9px 0;
   border-top: 1px solid var(--line);
 }
 .case-diagnosis-state dt,
-.diagnosis-detail-grid dt {
+.diagnosis-context dt {
   color: #595959;
   font-size: 11px;
 }
 .case-diagnosis-state dd,
-.diagnosis-detail-grid dd {
+.diagnosis-context dd {
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   font-size: 12px;
+}
+.diagnosis-context {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.diagnosis-context-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.diagnosis-context-facts > div {
+  grid-template-columns: minmax(110px, 0.34fr) minmax(0, 1fr);
+}
+.diagnosis-context-facts > div:first-child {
+  padding-right: 24px;
+}
+.diagnosis-context-facts > div:last-child {
+  padding-left: 24px;
+  border-left: 1px solid var(--line);
 }
 .case-state-text {
   margin: 10px 0 0;
@@ -1078,11 +1097,14 @@ footer {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
-.diagnosis-detail-grid details {
-  margin: 0;
+.diagnosis-context details {
+  margin: 6px 0 0;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   padding: 11px 0;
+}
+.diagnosis-context details[open] summary {
+  margin-bottom: 4px;
 }
 .case-diagnosis-actions {
   justify-content: flex-end;
@@ -1374,7 +1396,7 @@ footer {
     flex-direction: column;
   }
   .diagnosis-measures,
-  .diagnosis-detail-grid {
+  .diagnosis-context-facts {
     grid-template-columns: 1fr;
   }
   .diagnosis-measures > div {
@@ -1385,9 +1407,16 @@ footer {
     border-bottom: 0;
   }
   .case-diagnosis-state > div,
-  .diagnosis-detail-grid details dl > div {
+  .diagnosis-context-facts > div,
+  .diagnosis-context details dl > div {
     grid-template-columns: 1fr;
     gap: 4px;
+  }
+  .diagnosis-context-facts > div:first-child,
+  .diagnosis-context-facts > div:last-child {
+    padding-right: 0;
+    padding-left: 0;
+    border-left: 0;
   }
   .case-diagnosis-actions {
     align-items: stretch;
