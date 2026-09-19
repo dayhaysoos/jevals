@@ -468,7 +468,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "open_evaluation",
-      "Navigate to an evaluation and Results, Cases, Definition or Runs. Unsaved drafts remain in memory.",
+      "Navigate to an evaluation and Results, Cases or Definition. Results includes run history, comparison and selected-run details. The legacy Runs value opens Results. Unsaved drafts remain in memory.",
       schema(
         {
           ...id,
@@ -481,8 +481,9 @@ export function tools(hooks: Hooks): Tool[] {
       ),
       async (i) => {
         path(i);
-        await hooks.open(String(i.evaluationId), String(i.tab ?? "results"));
-        return { opened: i.evaluationId, tab: i.tab ?? "results" };
+        const tab = i.tab === "runs" ? "results" : (i.tab ?? "results");
+        await hooks.open(String(i.evaluationId), String(tab));
+        return { opened: i.evaluationId, tab };
       },
       false,
     ),

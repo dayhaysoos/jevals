@@ -173,7 +173,7 @@ function transitionLabel(value: CaseTransition) {
 function comparisonInspectorMarkup(run: RunView | null) {
   if (!run) return "";
   const summary = workspace.runs.find((item) => item.id === run.id);
-  const base = `<div class="inspector-heading"><div><h2>Selected run</h2><p>${new Date(run.createdAt).toLocaleString()} · ${esc(run.suite.model)} · ${runOutcomeMarkup(runOutcome(run))}</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(run.id)}" data-result-run="${esc(run.id)}">Open full results</a></div><dl class="run-facts"><div><dt>Case set</dt><dd>${summary ? `Cohort ${esc(summary.datasetKey.slice(0, 8))}` : "Saved dataset"}</dd></div><div><dt>Input tokens</dt><dd>${metrics(run).inputTokens.toLocaleString()}</dd></div><div><dt>Output tokens</dt><dd>${metrics(run).outputTokens.toLocaleString()}</dd></div><div><dt>Latency</dt><dd>${(metrics(run).latencyMs / 1000).toFixed(2)}s</dd></div><div><dt>Estimated cost</dt><dd>${money(metrics(run).cost)}</dd></div></dl>`;
+  const base = `<div class="inspector-heading"><div><h2>Selected run</h2><p>${new Date(run.createdAt).toLocaleString()} · ${esc(run.suite.model)} · ${runOutcomeMarkup(runOutcome(run))}</p></div><a class="button" href="#selected-run-results">View run details</a></div><dl class="run-facts"><div><dt>Case set</dt><dd>${summary ? `Cohort ${esc(summary.datasetKey.slice(0, 8))}` : "Saved dataset"}</dd></div><div><dt>Input tokens</dt><dd>${metrics(run).inputTokens.toLocaleString()}</dd></div><div><dt>Output tokens</dt><dd>${metrics(run).outputTokens.toLocaleString()}</dd></div><div><dt>Latency</dt><dd>${(metrics(run).latencyMs / 1000).toFixed(2)}s</dd></div><div><dt>Estimated cost</dt><dd>${money(metrics(run).cost)}</dd></div></dl>`;
   if (comparisonBaselineState === "loading")
     return `${base}<div class="comparison-state" role="status"><strong>Finding the previous comparable run…</strong><span>Definitions and case results remain trace-free while this loads.</span></div>`;
   if (comparisonBaselineState === "error")
@@ -380,7 +380,7 @@ function noulCaseInspectorMarkup(run: RunView) {
     issue
       ? `<button type="button" data-quality-nav-run="${esc(issue.run.runId)}" data-quality-nav-case="${esc(issue.cell.caseId)}">${label}</button>`
       : "";
-  return `${base}<p class="sr-only" role="status">Case diagnosis updated: ${esc(cell.caseName)}, run #${runNumber}, ${stateLabel}. ${esc(explanation)}</p><div class="case-diagnosis-heading"><div><div class="case-diagnosis-title-line"><h3 id="case-diagnosis-title">${esc(cell.caseName)}</h3><span class="diagnosis-state ${state}">${stateLabel}</span></div><p>Run #${runNumber} · ${new Date(qualityRun.createdAt).toLocaleString()} · Noul</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}&trace=${encodeURIComponent(cell.caseId)}">View request trace</a></div><p class="diagnosis-explanation">${esc(explanation)}</p><div class="diagnosis-measures"><div><span>Expected answer</span><strong>${expectedLabel}</strong><small>${esc(expected?.rationale || "No authored rationale")}</small></div><div><span>Model judgment</span><strong>${yes === null ? "Unavailable" : `Yes ${Math.round(yes * 100)}%`}</strong><small>Decision ${predictedLabel} at the saved threshold</small></div><div><span>Brier contribution ↓</span><strong>${cell.brier?.toFixed(3) ?? "—"}</strong><small>0 means perfect · 1 means confidently wrong</small></div></div>${comparison}<div class="diagnosis-detail-stack"><section class="diagnosis-input"><h4>Case input</h4>${caseStateMarkup(run, result.case.state)}</section><section class="diagnosis-context"><h4>Evaluation setup</h4><dl class="diagnosis-context-facts"><div><dt>Model</dt><dd>${esc(run.suite.model)}</dd></div><div><dt>Yes threshold</dt><dd>${Math.round(qualityRun.threshold * 100)}%</dd></div></dl><dl class="diagnosis-prompt-context"><div><dt>Instructions</dt><dd>${esc(question.instructions)}</dd></div><div><dt>Yes criteria</dt><dd>${esc(question.yes)}</dd></div><div><dt>No criteria</dt><dd>${esc(question.no)}</dd></div></dl></section></div><div class="case-diagnosis-actions">${issueButton("Previous flagged result", previousIssue)}${issueButton("Next flagged result", nextIssue)}<a href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}">Open full results</a></div></section>`;
+  return `${base}<p class="sr-only" role="status">Case diagnosis updated: ${esc(cell.caseName)}, run #${runNumber}, ${stateLabel}. ${esc(explanation)}</p><div class="case-diagnosis-heading"><div><div class="case-diagnosis-title-line"><h3 id="case-diagnosis-title">${esc(cell.caseName)}</h3><span class="diagnosis-state ${state}">${stateLabel}</span></div><p>Run #${runNumber} · ${new Date(qualityRun.createdAt).toLocaleString()} · Noul</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}&trace=${encodeURIComponent(cell.caseId)}#selected-run-results">View request trace</a></div><p class="diagnosis-explanation">${esc(explanation)}</p><div class="diagnosis-measures"><div><span>Expected answer</span><strong>${expectedLabel}</strong><small>${esc(expected?.rationale || "No authored rationale")}</small></div><div><span>Model judgment</span><strong>${yes === null ? "Unavailable" : `Yes ${Math.round(yes * 100)}%`}</strong><small>Decision ${predictedLabel} at the saved threshold</small></div><div><span>Brier contribution ↓</span><strong>${cell.brier?.toFixed(3) ?? "—"}</strong><small>0 means perfect · 1 means confidently wrong</small></div></div>${comparison}<div class="diagnosis-detail-stack"><section class="diagnosis-input"><h4>Case input</h4>${caseStateMarkup(run, result.case.state)}</section><section class="diagnosis-context"><h4>Evaluation setup</h4><dl class="diagnosis-context-facts"><div><dt>Model</dt><dd>${esc(run.suite.model)}</dd></div><div><dt>Yes threshold</dt><dd>${Math.round(qualityRun.threshold * 100)}%</dd></div></dl><dl class="diagnosis-prompt-context"><div><dt>Instructions</dt><dd>${esc(question.instructions)}</dd></div><div><dt>Yes criteria</dt><dd>${esc(question.yes)}</dd></div><div><dt>No criteria</dt><dd>${esc(question.no)}</dd></div></dl></section></div><div class="case-diagnosis-actions">${issueButton("Previous flagged result", previousIssue)}${issueButton("Next flagged result", nextIssue)}<a href="#selected-run-results">View run details</a></div></section>`;
 }
 function noulQualityGridMarkup(run: RunView) {
   const question = historyQuestion(run);
@@ -696,7 +696,8 @@ async function navigate(
   traceCase: string | null = null,
 ) {
   try {
-    if (!["results", "cases", "definition", "runs"].includes(nextTab))
+    if (nextTab === "runs") nextTab = "results";
+    if (!["results", "cases", "definition"].includes(nextTab))
       throw Error("Unknown evaluation page.");
     let list: { evaluations: EvaluationSummary[]; configured: boolean };
     const previousEvaluation = workspace.id;
@@ -707,7 +708,7 @@ async function navigate(
         list = await api("/api/evaluations");
       },
       {
-        includeRun: ["results", "runs"].includes(nextTab),
+        includeRun: nextTab === "results",
         ...(runId ? { runId } : {}),
       },
     );
@@ -726,7 +727,7 @@ async function navigate(
     if (
       previousEvaluation !== id ||
       previousRun !== workspace.run?.id ||
-      nextTab !== "runs"
+      nextTab !== "results"
     )
       resetComparison();
     schemaOpen = false;
@@ -736,7 +737,7 @@ async function navigate(
         {},
         "",
         id
-          ? `/evaluations/${id}/${nextTab}${runId && ["results", "runs"].includes(nextTab) ? `?run=${encodeURIComponent(runId)}${traceCase && nextTab === "results" ? `&trace=${encodeURIComponent(traceCase)}` : ""}` : ""}`
+          ? `/evaluations/${id}/${nextTab}${runId && nextTab === "results" ? `?run=${encodeURIComponent(runId)}${traceCase ? `&trace=${encodeURIComponent(traceCase)}` : ""}` : ""}`
           : "/",
       );
     render();
@@ -962,13 +963,6 @@ function refreshCaseState() {
   );
   bindCaseState();
 }
-function compactHistoryMarkup(
-  run: RunView | null,
-  resultQuestion: RunView["suite"]["questions"][number] | undefined,
-  best: (typeof workspace.bestRuns)[string] | undefined,
-) {
-  return `<div class="history"><h2 id="history-title" tabindex="-1">Run history</h2><p class="hint">${resultQuestion?.type === "score" ? "Best is ranked by lower mean absolute error, then pass rate," : "Best is ranked by accuracy, then lower Brier error,"} on the selected run’s exact case set. Incomplete runs are excluded.</p>${workspace.runs.length ? workspace.runs.map((r) => `<button class="history-row ${r.id === run?.id ? "selected" : ""}" data-run="${r.id}"><span><strong>${esc(r.name)}</strong><small>${new Date(r.createdAt).toLocaleString()} · ${esc(r.model)} · ${runOutcomeMarkup(r.outcome)}</small></span><span>${r.id === best?.id ? '<b class="best">Best on these cases</b>' : ""} ${r.questionMetrics[selectedQuestion]?.accuracy == null ? "—" : `${(r.questionMetrics[selectedQuestion]?.accuracy! * 100).toFixed(0)}%`}</span></button>`).join("") : '<p class="hint">Saved runs will appear here.</p>'}${best && !workspace.runs.some((r) => r.id === best.id) ? `<button class="history-row" data-run="${best.id}"><span><strong>${esc(best.name)}</strong><small>${new Date(best.createdAt).toLocaleString()} · ${esc(best.model)}</small></span><span><b class="best">Best on these cases</b> ${(best.questionMetrics[selectedQuestion].accuracy! * 100).toFixed(0)}%</span></button>` : ""}${workspace.runCursor !== null ? `<button id="load-older-runs" type="button" aria-busy="${workspace.isLoadingHistory}" ${workspace.isLoadingHistory ? "disabled" : ""}>Load older runs</button>` : ""}</div>`;
-}
 let diagnosisAnimations: ReturnType<typeof animate>[] = [];
 let diagnosisRenderPending = false;
 function renderBackgroundUpdate() {
@@ -1044,11 +1038,11 @@ async function selectHistoryRun(
     )?.datasetKey;
     if (previousDataset !== nextDataset) noulGridScrollLeft = 0;
     active = runId;
-    tab = "runs";
+    tab = "results";
     history.pushState(
       {},
       "",
-      `/evaluations/${workspace.id}/runs?run=${encodeURIComponent(runId)}`,
+      `/evaluations/${workspace.id}/results?run=${encodeURIComponent(runId)}`,
     );
     renderDiagnosisChange(animateDiagnosis);
   } catch (error) {
@@ -1082,7 +1076,8 @@ async function loadCompleteHistory() {
   const id = workspace.id;
   if (
     !id ||
-    tab !== "runs" ||
+    tab !== "results" ||
+    requestedTraceCase !== null ||
     workspace.runCursor === null ||
     historyLoadingFor === id
   )
@@ -1094,19 +1089,23 @@ async function loadCompleteHistory() {
   try {
     while (
       workspace.id === id &&
-      tab === "runs" &&
+      tab === "results" &&
       version === historyLoadVersion &&
       workspace.runCursor !== null
     ) {
       if (!(await workspace.loadMoreRuns())) break;
-      if (workspace.id === id && tab === "runs") renderBackgroundUpdate();
+      if (workspace.id === id && tab === "results") renderBackgroundUpdate();
     }
   } catch (error) {
-    if (workspace.id === id && tab === "runs")
+    if (workspace.id === id && tab === "results")
       notify((error as Error).message, true);
   } finally {
     if (historyLoadingFor === id) historyLoadingFor = null;
-    if (workspace.id === id && tab === "runs" && version === historyLoadVersion)
+    if (
+      workspace.id === id &&
+      tab === "results" &&
+      version === historyLoadVersion
+    )
       renderBackgroundUpdate();
   }
 }
@@ -1115,7 +1114,7 @@ async function loadComparisonBaseline() {
   const id = workspace.id;
   if (
     !id ||
-    tab !== "runs" ||
+    tab !== "results" ||
     !run ||
     workspace.runCursor !== null ||
     historyLoadingFor === id ||
@@ -1140,7 +1139,7 @@ async function loadComparisonBaseline() {
     );
     if (
       workspace.id !== id ||
-      tab !== "runs" ||
+      tab !== "results" ||
       workspace.run?.id !== selectedId ||
       comparisonBaselineFor !== selectedId
     )
@@ -1163,7 +1162,8 @@ async function loadNoulQualityHistory() {
   const id = workspace.id;
   const run = workspace.run;
   const question = historyQuestion(run);
-  if (!id || !run || question?.type !== "noul") return;
+  if (!id || !run || question?.type !== "noul" || requestedTraceCase !== null)
+    return;
   const summary = workspace.runs.find((item) => item.id === run.id);
   if (!summary) return;
   const key = currentNoulQualityKey(run, question.id);
@@ -1185,7 +1185,11 @@ async function loadNoulQualityHistory() {
     const payload = (await api(
       `/api/evaluations/${encodeURIComponent(id)}/noul-quality?${query}`,
     )) as NoulQualityHistory;
-    if (request !== noulQualityRequest || workspace.id !== id || tab !== "runs")
+    if (
+      request !== noulQualityRequest ||
+      workspace.id !== id ||
+      tab !== "results"
+    )
       return;
     noulQuality = payload;
     noulQualityState = "ready";
@@ -1197,7 +1201,7 @@ async function loadNoulQualityHistory() {
   renderBackgroundUpdate();
 }
 function mountHistorySurface() {
-  if (tab !== "runs" || !workspace.id) return;
+  if (tab !== "results" || !workspace.id) return;
   const quality = document.querySelector<HTMLElement>("#quality-history-chart");
   const status = document.querySelector<HTMLElement>("#status-history-chart");
   const resources = document.querySelector<HTMLElement>(
@@ -1279,17 +1283,6 @@ function mountHistorySurface() {
     if (target && document.activeElement === document.body)
       target.focus({ preventScroll: true });
   }
-  document
-    .querySelector<HTMLAnchorElement>("[data-result-run]")
-    ?.addEventListener("click", (event) => {
-      event.preventDefault();
-      void navigate(
-        workspace.id,
-        "results",
-        true,
-        (event.currentTarget as HTMLAnchorElement).dataset.resultRun!,
-      );
-    });
   void loadCompleteHistory();
   void loadComparisonBaseline();
   void loadNoulQualityHistory();
@@ -1314,7 +1307,7 @@ function render() {
   const expectation = q && c?.expectations?.[q.id];
   traceRequest++;
   const originalRun = workspace.run;
-  if (originalRun && (tab === "results" || tab === "runs")) {
+  if (originalRun && tab === "results") {
     const questions = originalRun.suite.questions;
     if (!questions.some((q) => q.id === selectedQuestion))
       selectedQuestion = questions[0]?.id ?? "";
@@ -1325,22 +1318,18 @@ function render() {
   );
   const resultRows = run ? questionResults(run, selectedQuestion) : [];
   const m = run ? metrics(run, selectedQuestion) : null;
-  const best = workspace.bestRuns[selectedQuestion];
-  const historyMarkup =
-    tab === "runs"
-      ? runHistoryMarkup(run)
-      : compactHistoryMarkup(run, resultQuestion, best);
+  const historyMarkup = runHistoryMarkup(run);
   root.innerHTML = `${shellStart()}
  <main><div class="intro"><div><div class="jeval-title"><h1>${esc(workspace.suite.name)}</h1><button id="about-jeval" type="button" aria-haspopup="dialog" ${workspace.suite.description?.trim() ? "" : "hidden"}>About this jeval</button></div><p>${workspace.suite.questions!.length} question${workspace.suite.questions!.length === 1 ? "" : "s"} · ${workspace.suite.cases.length} cases<span id="save-state">${workspace.dirty ? " · Unsaved changes" : ""}</span></p></div><div class="actions"><button id="save" class="primary">Save changes</button><button id="run" class="primary" aria-busy="${isRunning(workspace.id!)}" ${workspace.archivedAt || isRunning(workspace.id!) ? "disabled" : ""}>${isRunning(workspace.id!) ? '<span class="run-spinner" aria-hidden="true"></span><span class="sr-only">Running evaluation</span>' : "Run evaluation"}</button></div></div>
  <div id="about-popover" popover="auto" role="dialog" aria-labelledby="about-title"><div class="section-title"><h2 id="about-title">About this jeval</h2><button id="close-about" type="button" aria-label="Close description" autofocus>Close</button></div><p id="jeval-description" class="jeval-description">${esc(workspace.suite.description)}</p></div><dialog id="about-dialog" aria-labelledby="about-mobile-title"><div class="section-title"><h2 id="about-mobile-title">About this jeval</h2><button id="close-about-mobile" type="button" aria-label="Close description" autofocus>Close</button></div><p id="mobile-description" class="jeval-description">${esc(workspace.suite.description)}</p></dialog><p id="notice" class="notice" role="status">${workspace.archivedAt ? "Archived · Restore to run again." : ""}</p>
- <nav class="evaluation-tabs" aria-label="Evaluation pages">${["results", "cases", "definition", "runs"].map((t) => `<a href="/evaluations/${workspace.id}/${t}" data-tab="${t}" ${tab === t ? 'aria-current="page"' : ""}>${t[0].toUpperCase() + t.slice(1)}</a>`).join("")}</nav><div class="workspace" data-page="${tab}"><section class="editor"><div class="definition-panel"><h2>Definition</h2><label>Evaluation name<input data-suite="name" value="${esc(workspace.suite.name)}"></label><label>Description <span class="hint">Optional</span><textarea data-suite="description" rows="5" maxlength="20000" placeholder="Describe what this jeval tests, its scope, and what a good result means.">${esc(workspace.suite.description)}</textarea></label><label>${sdkLabel("Model", "model")}<input data-suite="model" value="${esc(workspace.suite.model)}"></label><div class="section-title"><h2>Questions</h2><button id="add-question" class="primary" type="button" aria-haspopup="dialog" aria-controls="authoring-dialog">Add question</button></div><nav class="case-list" aria-label="Evaluation questions">${workspace.suite.questions!.map((item) => `<button data-question-id="${esc(item.id)}" class="case ${item.id === q?.id ? "selected" : ""}" ${item.id === q?.id ? 'aria-current="true"' : ""}><span>${esc(item.name)}</span><small>${esc(item.type)}</small></button>`).join("")}</nav>${questionEditor(q)}
+ <nav class="evaluation-tabs" aria-label="Evaluation pages">${["results", "cases", "definition"].map((t) => `<a href="/evaluations/${workspace.id}/${t}" data-tab="${t}" ${tab === t ? 'aria-current="page"' : ""}>${t[0].toUpperCase() + t.slice(1)}</a>`).join("")}</nav><div class="workspace" data-page="${tab}"><section class="editor"><div class="definition-panel"><h2>Definition</h2><label>Evaluation name<input data-suite="name" value="${esc(workspace.suite.name)}"></label><label>Description <span class="hint">Optional</span><textarea data-suite="description" rows="5" maxlength="20000" placeholder="Describe what this jeval tests, its scope, and what a good result means.">${esc(workspace.suite.description)}</textarea></label><label>${sdkLabel("Model", "model")}<input data-suite="model" value="${esc(workspace.suite.model)}"></label><div class="section-title"><h2>Questions</h2><button id="add-question" class="primary" type="button" aria-haspopup="dialog" aria-controls="authoring-dialog">Add question</button></div><nav class="case-list" aria-label="Evaluation questions">${workspace.suite.questions!.map((item) => `<button data-question-id="${esc(item.id)}" class="case ${item.id === q?.id ? "selected" : ""}" ${item.id === q?.id ? 'aria-current="true"' : ""}><span>${esc(item.name)}</span><small>${esc(item.type)}</small></button>`).join("")}</nav>${questionEditor(q)}
 
  ${schemaEditor()}<div class="archive-action"><h2>${workspace.archivedAt ? "Archived evaluation" : "Archive evaluation"}</h2><p class="hint">${workspace.archivedAt ? "Restore to show this evaluation in the active list and run its questions again." : "Hide this evaluation from the active list. Its cases and run history are preserved. Save changes before archiving."}</p><button id="archive-evaluation" type="button" ${workspace.dirty ? "disabled" : ""}>${workspace.archivedAt ? "Restore evaluation" : "Archive evaluation"}</button></div></div><div class="cases-panel">
  ${q ? `<label>Question to label<select id="case-question">${workspace.suite.questions!.map((item) => `<option value="${esc(item.id)}" ${item.id === q.id ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>` : '<p class="hint">Add questions in Definition to label your cases.</p>'}<div class="section-title"><h2>Cases <span>${workspace.suite.cases.length}</span></h2><button id="add" class="primary" aria-haspopup="dialog" aria-controls="authoring-dialog">Add case</button></div><nav class="case-list" aria-label="Evaluation cases">${workspace.suite.cases.map((item, i) => `<button class="case ${i === workspace.selected ? "selected" : ""}" data-index="${i}"><span>${esc(item.name)}</span><small>${q && item.expectations?.[q.id] ? esc(expectationLabel(q, item.expectations[q.id])) : "Needs expected answer"}</small></button>`).join("")}</nav>
  ${c ? `<div class="case-editor"><label>Case name<input data-case="name" value="${esc(c.name)}"></label><div id="state-panel">${caseStateEditor(c.state)}</div>${q ? `<label>Expected answer${q.type === "score" ? `<input data-case="expected" type="number" min="0" max="${q.criteria.length - 1}" step="any" value="${esc(expectation?.value)}"><span class="hint">${q.criteria.map((level, i) => `${i}: ${esc(level)}`).join(" · ")}</span>` : `<select data-case="expected">${expectationOptions(q, expectation)}</select>`}</label>${q.type === "score" ? `<label>Tolerance <span class="hint">Optional · default 0.5 levels</span><input data-case="tolerance" type="number" min="0" max="${q.criteria.length - 1}" step="0.1" value="${esc(expectation?.tolerance)}" ${!expectation ? "disabled" : ""}></label>` : ""}<label>Why this answer?<textarea data-case="rationale" rows="2" ${!expectation ? "disabled" : ""}>${esc(expectation?.rationale)}</textarea></label>` : ""}<button id="remove" class="danger">Remove case</button></div>` : `<p class="hint">No cases yet. Add a case to enter state and an expected answer.</p>`}</div></section>
- <section class="results"><div class="results-panel"><div class="section-title"><h2>Run results</h2>${run ? `<a class="button" href="/api/runs/${run.id}/export" download>Export JSON</a>` : ""}</div>
+ <section class="results">${historyMarkup}<div id="selected-run-results" class="results-panel"><div class="section-title"><h2>Selected run details</h2>${run ? `<a class="button" href="/api/runs/${run.id}/export" download>Export JSON</a>` : ""}</div>
  ${run ? `<label>Result question<select id="result-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === (run.suite.questions.find((x) => x.id === selectedQuestion)?.id ?? run.suite.questions[0]?.id) ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label><p class="hint">Correctness metrics apply to the selected question. Tokens, latency and cost cover the whole request.</p>` : ""}${!run ? `<div class="empty"><h3>Your first run starts here.</h3><p>${workspace.suite.cases.length ? "Review your cases and expected answers, then run the evaluation." : "Start with a question in Definition, then add examples in Cases."}</p><p>Noul judges yes/no; Choice selects an option; Score rates against ordered levels. Correctness comes from your answer key.</p></div>` : `<div class="run-caption"><strong>${esc(run.suite.name)}</strong><span>${new Date(run.createdAt).toLocaleString()} · ${runOutcomeMarkup(runOutcome(originalRun!))}</span></div>${runOutcome(originalRun!) === "partial" ? '<p class="run-outcome-note">Some answers failed. Valid answers are available below; this run cannot qualify as best.</p>' : runOutcome(originalRun!) === "failed" ? '<p class="run-outcome-note">No valid answers are available. Open a case trace to inspect the error.</p>' : ""}<dl class="summary"><div><dt>${resultQuestion?.type === "score" ? "Within tolerance" : "Correct"}</dt><dd>${m!.correct} / ${m!.total}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Pass rate" : "Accuracy"}</dt><dd>${m!.accuracy === null ? "Incomplete" : `${(m!.accuracy * 100).toFixed(0)}%`}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Mean absolute error ↓" : resultQuestion?.type === "choice" ? "Multiclass Brier ↓" : "Brier error ↓"}</dt><dd>${(resultQuestion?.type === "score" ? m!.meanAbsoluteError : m!.brier)?.toFixed(3) ?? "—"}</dd></div></dl><p class="run-meta">${m!.inputTokens} input / ${m!.outputTokens} output tokens · ${(m!.latencyMs / 1000).toFixed(2)}s summed request time · ${money(m!.cost)} estimated</p>${metricDetails(resultQuestion, m!)}<div class="table-wrap"><table><thead><tr>${resultHeaders(resultQuestion)}</tr></thead><tbody>${resultRows.map((row, i) => resultRow(row, i, resultQuestion)).join("")}</tbody></table></div><div id="trace"></div><details><summary>Saved question and cases</summary><pre>${esc(JSON.stringify(run.suite, null, 2))}</pre></details>`}
- </div>${historyMarkup}</section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
+ </div></section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
   bindNavigation();
   mountHistorySurface();
   const aboutButton =
@@ -1767,52 +1756,6 @@ function render() {
         render();
       }),
   );
-  document
-    .querySelector<HTMLButtonElement>("#load-older-runs")
-    ?.addEventListener("click", async (event) => {
-      const button = event.currentTarget as HTMLButtonElement;
-      const id = workspace.id;
-      button.disabled = true;
-      button.setAttribute("aria-busy", "true");
-      try {
-        if (await workspace.loadMoreRuns()) {
-          render();
-          (
-            document.querySelector<HTMLElement>("#load-older-runs") ??
-            document.querySelector<HTMLElement>("#history-title")
-          )?.focus();
-        }
-      } catch (error) {
-        if (workspace.id === id) notify((error as Error).message, true);
-      } finally {
-        if (button.isConnected) {
-          button.disabled = false;
-          button.setAttribute("aria-busy", "false");
-        }
-      }
-    });
-  root.querySelectorAll<HTMLElement>("[data-run]").forEach(
-    (el) =>
-      (el.onclick = async () => {
-        el.setAttribute("aria-busy", "true");
-        const id = workspace.id;
-        try {
-          if (!(await workspace.selectRun(el.dataset.run!))) return;
-          active = el.dataset.run!;
-          tab = "results";
-          history.pushState(
-            {},
-            "",
-            `/evaluations/${workspace.id}/results?run=${active}`,
-          );
-          render();
-        } catch (error) {
-          if (workspace.id === id) notify((error as Error).message, true);
-        } finally {
-          if (el.isConnected) el.setAttribute("aria-busy", "false");
-        }
-      }),
-  );
   root.querySelectorAll<HTMLElement>("[data-trace]").forEach(
     (el) =>
       (el.onclick = async () => {
@@ -1900,8 +1843,7 @@ function render() {
       updateSaveState();
       const result = await api("/api/runs", "POST", { evaluationId: id });
       if (workspace.id !== id) await refresh();
-      else if (tab === "results" || tab === "runs")
-        await navigate(id, tab, true, result.id);
+      else if (tab === "results") await navigate(id, tab, true, result.id);
       else await refresh();
     } catch (e) {
       notify((e as Error).message, true);
@@ -1963,9 +1905,16 @@ function route() {
   const match = location.pathname.match(
     /^\/evaluations\/([^/]+)(?:\/(results|cases|definition|runs))?$/,
   );
+  const legacyRuns = match?.[2] === "runs";
+  if (legacyRuns)
+    history.replaceState(
+      {},
+      "",
+      `${location.pathname.replace(/\/runs$/, "/results")}${location.search}${location.hash}`,
+    );
   return {
     id: match ? decodeURIComponent(match[1]) : null,
-    tab: match?.[2] ?? "results",
+    tab: legacyRuns ? "results" : (match?.[2] ?? "results"),
     runId: new URLSearchParams(location.search).get("run"),
     traceCase: new URLSearchParams(location.search).get("trace"),
   };

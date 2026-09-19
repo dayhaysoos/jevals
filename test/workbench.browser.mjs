@@ -284,7 +284,13 @@ try {
   const exported = await call("export_run", { runId: accepted.id });
   assert.equal(exported.run.evaluationId, created.id);
   await call("open_evaluation", { evaluationId: created.id, tab: "runs" });
-  await p.getByRole("link", { name: "Open full results" }).click();
+  await p.waitForURL(`**/evaluations/${created.id}/results`);
+  assert.equal(
+    await p.locator(".workspace").getAttribute("data-page"),
+    "results",
+    "legacy Runs navigation resolves to Results",
+  );
+  await p.goto(`${url}/evaluations/${created.id}/runs?run=${accepted.id}`);
   await p.waitForURL(`**/results?run=${accepted.id}`);
   await p.getByRole("button", { name: "Explicit refund", exact: true }).click();
   await p.screenshot({
@@ -301,8 +307,12 @@ try {
     false,
   );
   await p.reload();
-  await p.waitForSelector("table");
-  assert.ok((await p.locator("table").innerText()).includes("Explicit refund"));
+  await p.waitForSelector(".results-panel table");
+  assert.ok(
+    (await p.locator(".results-panel table").innerText()).includes(
+      "Explicit refund",
+    ),
+  );
   await p.locator("[data-home]").first().click();
   await p.waitForURL(url + "/");
   await p.locator("#search").fill("refund");
@@ -929,10 +939,24 @@ try {
     await p.locator(".run-outcome-note").textContent(),
     /Valid answers/,
   );
-  const partialHistory = p.locator(`[data-run="${partial.run.id}"]`);
-  const successfulHistory = p.locator(`[data-run="${successful.run.id}"]`);
-  assert.equal(await partialHistory.locator(".best").count(), 0);
-  assert.equal(await successfulHistory.locator(".best").count(), 1);
+  const partialHistory = p.locator(
+    `.history-data [data-history-run="${partial.run.id}"]`,
+  );
+  const successfulHistory = p.locator(
+    `.history-data [data-history-run="${successful.run.id}"]`,
+  );
+  assert.doesNotMatch(
+    await partialHistory.evaluate(
+      (element) => element.closest("tr").textContent,
+    ),
+    /Refund · Second judgment/,
+  );
+  assert.match(
+    await successfulHistory.evaluate(
+      (element) => element.closest("tr").textContent,
+    ),
+    /Refund · Second judgment/,
+  );
   await p.locator("#result-question").selectOption("second");
   assert.match(await p.locator(".summary").textContent(), /Incomplete/);
   assert.match(await p.locator(".verdict").first().textContent(), /Error/);
@@ -971,9 +995,11 @@ try {
     await p.locator(".run-outcome-note").textContent(),
     /No valid answers/,
   );
-  assert.equal(
-    await p.locator(`[data-run="${failed.run.id}"] .best`).count(),
-    0,
+  assert.doesNotMatch(
+    await p
+      .locator(`.history-data [data-history-run="${failed.run.id}"]`)
+      .evaluate((element) => element.closest("tr").textContent),
+    /Refund · Second judgment/,
   );
   await p.screenshot({
     path: join(visualDir, "failed-desktop.png"),
@@ -1408,14 +1434,18 @@ try {
     "selected success retains aggregate request failure",
   );
   assert.equal(traceJson.questionId, "refund");
-  assert.equal(
-    await p.locator(`[data-run="${mixedAccepted.id}"] .best`).count(),
-    1,
+  assert.match(
+    await p
+      .locator(`.history-data [data-history-run="${mixedAccepted.id}"]`)
+      .evaluate((element) => element.closest("tr").textContent),
+    /Support department · Refund requested/,
     "fully successful comparable run remains best",
   );
-  assert.equal(
-    await p.locator(`[data-run="${partialChoiceAccepted.id}"] .best`).count(),
-    0,
+  assert.doesNotMatch(
+    await p
+      .locator(`.history-data [data-history-run="${partialChoiceAccepted.id}"]`)
+      .evaluate((element) => element.closest("tr").textContent),
+    /Support department · Refund requested/,
   );
   await p.screenshot({
     path: join(choiceVisualDir, "partial-trace-desktop.png"),
@@ -1432,8 +1462,14 @@ try {
   );
   await p.setViewportSize({ width: 1440, height: 950 });
   await p.locator("#result-question").selectOption("department");
-  assert.match(await p.locator("tbody").first().innerText(), /Error/);
-  assert.equal(await p.locator("tbody tr").first().locator("td").count(), 5);
+  assert.match(
+    await p.locator(".results-panel tbody").first().innerText(),
+    /Error/,
+  );
+  assert.equal(
+    await p.locator(".results-panel tbody tr").first().locator("td").count(),
+    5,
+  );
   const mixedExport = await call("export_run", { runId: mixedAccepted.id });
   assert.equal(mixedExport.run.results[0].answers.department.choice, "returns");
   assert.equal(mixedExport.questionMetrics.department.accuracy, 1);
@@ -1570,21 +1606,20 @@ try {
     evaluationId: historyEval.id,
     tab: "results",
   });
+  assert.equal(
+    await p.getByRole("link", { name: "Runs", exact: true }).count(),
+    0,
+    "run history is part of Results rather than a separate tab",
+  );
+  assert.equal(await p.locator(".run-history-surface").count(), 1);
+  assert.equal(await p.locator(".results-panel").count(), 1);
+  assert.equal(
+    await p.locator(".results > :first-child").getAttribute("class"),
+    "run-history-surface",
+    "comparison precedes the selected run details",
+  );
   await p.locator("#result-question").selectOption("department");
-  assert.equal(
-    await p.locator(".history [data-run]").count(),
-    21,
-    "20 summaries plus best outside page",
-  );
-  assert.equal(
-    await p.locator(`[data-run="${historyIds[0]}"] .best`).count(),
-    1,
-  );
   assert.equal(traceFetches, 0);
-  await p.getByRole("link", { name: "Runs", exact: true }).click();
-  await p.waitForFunction(
-    () => document.querySelector(".workspace")?.dataset.page === "runs",
-  );
   await p.waitForFunction(
     () =>
       document.querySelectorAll(".history-data [data-history-run]").length ===
@@ -1671,7 +1706,7 @@ try {
     .locator(".noul-quality-grid .quality-cell.miss button")
     .first()
     .click();
-  await p.waitForURL(`**/runs?run=${historyIds[2]}`);
+  await p.waitForURL(`**/results?run=${historyIds[2]}`);
   await p.waitForSelector("#case-diagnosis .diagnosis-state.miss");
   const diagnosisMotion = await p.evaluate(async () => {
     const diagnosis = document.querySelector("#case-diagnosis");
@@ -1766,7 +1801,7 @@ try {
   });
   await p.setViewportSize({ width: 390, height: 844 });
   await p.locator("#history-run-picker").selectOption(historyIds[0]);
-  await p.waitForURL(`**/runs?run=${historyIds[0]}`);
+  await p.waitForURL(`**/results?run=${historyIds[0]}`);
   await p
     .locator('.quality-cell.strong [data-quality-run="history-00"]')
     .click();
@@ -1794,10 +1829,6 @@ try {
   assert.match(
     await p.locator(".results-panel tbody").last().innerText(),
     /returns/,
-  );
-  await p.getByRole("link", { name: "Runs", exact: true }).click();
-  await p.waitForFunction(
-    () => document.querySelector(".workspace")?.dataset.page === "runs",
   );
   await p.waitForFunction(
     () =>
@@ -1828,16 +1859,10 @@ try {
   });
   await p.locator("[data-trace]").click();
   await traceEntered;
-  await p.getByRole("link", { name: "Runs", exact: true }).click();
-  await p.waitForFunction(
-    () => document.querySelector(".workspace")?.dataset.page === "runs",
-  );
   await p.locator(".history-data summary").click();
   await p
     .locator(`.history-data [data-history-run="${historyIds.at(-1)}"]`)
     .click();
-  await p.waitForURL(`**/runs?run=${historyIds.at(-1)}`);
-  await p.getByRole("link", { name: "Open full results" }).click();
   await p.waitForURL(`**/results?run=${historyIds.at(-1)}`);
   releaseTrace();
   await p.waitForTimeout(100);
@@ -1859,10 +1884,6 @@ try {
     404,
     "cross-Jeval references cannot select another history",
   );
-  await p.getByRole("link", { name: "Runs", exact: true }).click();
-  await p.waitForFunction(
-    () => document.querySelector(".workspace")?.dataset.page === "runs",
-  );
   const runHistoryUrlBeforeRun = p.url();
   await p.getByRole("button", { name: "Run evaluation", exact: true }).click();
   await p.waitForFunction(
@@ -1871,11 +1892,11 @@ try {
       !document.querySelector("#run")?.disabled,
     runHistoryUrlBeforeRun,
   );
-  assert.match(p.url(), new RegExp(`/runs\\?run=[^&]+$`));
+  assert.match(p.url(), new RegExp(`/results\\?run=[^&]+$`));
   assert.equal(
     await p.locator(".workspace").getAttribute("data-page"),
-    "runs",
-    "running from Runs keeps the user on Runs and selects the new run",
+    "results",
+    "running from Results keeps the user on Results and selects the new run",
   );
   console.log("Bounded history visual evidence:", historyVisualDir);
   const scored = await call("create_evaluation", {

@@ -1,28 +1,36 @@
 # jevals
 
 ## Platform
+
 web
 
 ## Purpose
+
 A local TypeScript workbench for experimenting with and evaluating TypeSafe Jev typed judgments.
 
 ## Users and Jobs
+
 Developers editing questions and criteria, trying reviewed examples, inspecting requests, and comparing saved results. The first user is Nick working locally.
 
 ## Capabilities and Constraints
+
 The current slice supports Noul, Choice and Score, including mixed-question Jevals. Store editable cases and immutable runs in SQLite. Capture probabilities, expected boolean answers, accuracy/error metrics, request payloads, tokens, latency, and estimated cost. Surface the best comparable complete run and export JSON. API credentials belong on the server. Example labels use an explicit authored definition, not a universal sandwich taxonomy. One synthetic mixed-primitives live-provider smoke has passed; this is not broad accuracy validation.
 
 ## Stack
+
 TypeScript requested by the user. Express, Vite, Node SQLite, and the official TypeSafe SDK selected for the smallest local implementation. Git tracks the project and a private GitHub repo holds the review candidate. No npm publication has been performed.
 
 ## Brand Commitments
+
 User supplied Evalite as a workflow and setup reference. Familiar light developer UI is an implementation assumption; optional preference question remains unanswered.
 
 ## Product Principles
+
 Keep experiments reviewable. Preserve run inputs and definitions. Keep correctness separate from model probability. Compare only equivalent case sets. Build one usable feedback loop before extending to other primitives.
 
 ## Authorized navigation and agent integration
-The user requested an evaluation home and sidebar together, with WebMCP so browser agents can reason about creating evaluations. Stable evaluation IDs, per-evaluation histories, routed Results/Cases/Definition/Runs pages, revision-protected definitions, and in-memory drafts now support multiple Noul evaluations. WebMCP exposes the current workflow through native feature-detected tools; Choice is enabled alongside Noul; Score execution remains future work.
+
+The user requested an evaluation home and sidebar together, with WebMCP so browser agents can reason about creating evaluations. Stable evaluation IDs, per-evaluation histories, routed Results/Cases/Definition pages, revision-protected definitions, and in-memory drafts now support multiple Noul evaluations. Results combines longitudinal run comparison with the selected run’s detailed cases and traces; legacy Runs routes resolve to Results. WebMCP exposes the current workflow through native feature-detected tools; Choice is enabled alongside Noul; Score execution remains future work.
 
 ## Typed collections (authorized)
 

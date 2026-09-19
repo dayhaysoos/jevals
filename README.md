@@ -48,7 +48,7 @@ Adds seven example evaluations covering sandwich classification, minifridges, pe
 1. Create a Jeval and add questions in **Definition**.
 2. Add examples in **Cases**. Each expected answer is the answer you believe is correct, with a short explanation.
 3. **Save changes**, then **Run evaluation**.
-4. Inspect **Results** and compare previous runs in **Runs**.
+4. Use **Results** to compare run history, diagnose cases, and inspect a selected run’s detailed outputs and traces.
 
 Define a state schema to generate case forms, or enter plain text or JSON. Use **Glossary** in the sidebar for terminology.
 

@@ -187,7 +187,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       options.quality?.clientWidth || options.resources.clientWidth || 620,
     );
     const href = (runId: string) =>
-      `/evaluations/${encodeURIComponent(options.evaluationId)}/runs?run=${encodeURIComponent(runId)}`;
+      `/evaluations/${encodeURIComponent(options.evaluationId)}/results?run=${encodeURIComponent(runId)}`;
     const complete = rows.filter((row) => !row.partial);
     const selected = rows.filter((row) => row.runId === options.selectedId);
     const quality = options.quality

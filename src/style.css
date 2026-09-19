@@ -703,8 +703,7 @@ footer {
   max-width: 100%;
   padding: 24px 0;
 }
-.workspace[data-page="results"] .editor,
-.workspace[data-page="runs"] .editor {
+.workspace[data-page="results"] .editor {
   display: none;
 }
 .workspace[data-page="definition"] .results,
@@ -715,16 +714,15 @@ footer {
 .workspace[data-page="cases"] .definition-panel {
   display: none;
 }
-.workspace[data-page="results"] .history,
-.workspace[data-page="runs"] .results-panel {
-  display: none;
-}
-.workspace[data-page="runs"] .history {
-  margin-top: 0;
-}
 .run-history-surface {
   min-width: 0;
   padding: 2px 0 20px;
+}
+#selected-run-results {
+  margin-top: 44px;
+  padding-top: 34px;
+  border-top: 2px solid #171717;
+  scroll-margin-top: 24px;
 }
 .history-title,
 .resource-heading,
