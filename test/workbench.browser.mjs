@@ -1859,6 +1859,24 @@ try {
     404,
     "cross-Jeval references cannot select another history",
   );
+  await p.getByRole("link", { name: "Runs", exact: true }).click();
+  await p.waitForFunction(
+    () => document.querySelector(".workspace")?.dataset.page === "runs",
+  );
+  const runHistoryUrlBeforeRun = p.url();
+  await p.getByRole("button", { name: "Run evaluation", exact: true }).click();
+  await p.waitForFunction(
+    (previousUrl) =>
+      location.href !== previousUrl &&
+      !document.querySelector("#run")?.disabled,
+    runHistoryUrlBeforeRun,
+  );
+  assert.match(p.url(), new RegExp(`/runs\\?run=[^&]+$`));
+  assert.equal(
+    await p.locator(".workspace").getAttribute("data-page"),
+    "runs",
+    "running from Runs keeps the user on Runs and selects the new run",
+  );
   console.log("Bounded history visual evidence:", historyVisualDir);
   const scored = await call("create_evaluation", {
     name: "Simulated all-primitives bug triage",

@@ -1899,16 +1899,9 @@ function render() {
       await saving;
       updateSaveState();
       const result = await api("/api/runs", "POST", { evaluationId: id });
-      if (workspace.id === id) {
-        active = result.id;
-        tab = "results";
-        history.pushState(
-          {},
-          "",
-          `/evaluations/${id}/results?run=${result.id}`,
-        );
-      }
-      if (workspace.id === id) await navigate(id, "results", true, result.id);
+      if (workspace.id !== id) await refresh();
+      else if (tab === "results" || tab === "runs")
+        await navigate(id, tab, true, result.id);
       else await refresh();
     } catch (e) {
       notify((e as Error).message, true);
