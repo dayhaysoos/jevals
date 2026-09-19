@@ -33,6 +33,7 @@
     "public/fonts/Inter-OFL.txt"
   ],
   "dependencies": {
+    "@observablehq/plot": "^0.6.17",
     "@typesafe-ai/sdk": "^0.6.0",
     "dotenv": "^18.0.0",
     "express": "^5.2.1"

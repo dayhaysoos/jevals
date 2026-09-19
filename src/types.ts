@@ -90,9 +90,23 @@ export interface RunSummary {
   status: Run["status"];
   outcome: "running" | "complete" | "partial" | "failed";
   datasetKey: string;
+  /** Immutable insertion order used by the longitudinal history axis. */
+  sequence: number;
+  definition: RunDefinitionFingerprint;
   questions: Pick<Question, "id" | "name" | "type">[];
   metrics: ReturnType<typeof metrics>;
   questionMetrics: Record<string, ReturnType<typeof metrics>>;
+}
+export interface QuestionDefinitionFingerprint {
+  type: Question["type"];
+  name: string;
+  instructions: string;
+  criteria: string;
+  threshold: string | null;
+}
+export interface RunDefinitionFingerprint {
+  membership: string;
+  questions: Record<string, QuestionDefinitionFingerprint>;
 }
 export interface RunHistoryPage {
   runs: RunSummary[];

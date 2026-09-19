@@ -292,6 +292,8 @@ function summary(id: string, evaluationId = "a"): RunSummary {
     datasetKey: "same",
     status: "failed",
     outcome: "failed",
+    sequence: Number(id.match(/\d+/)?.[0] ?? 0),
+    definition: { membership: "same", questions: {} },
     name: id,
     model: seed.model,
     questions: seed.questions.map(({ id, name, type }) => ({ id, name, type })),

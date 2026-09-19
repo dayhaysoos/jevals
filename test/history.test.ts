@@ -109,6 +109,36 @@ test("home, bounded history and selected judgments do not read full run records"
     store.db.close();
   }
 });
+test("hundreds of trace-free summaries can be collected through bounded pages", () => {
+  const store = new Store(":memory:");
+  try {
+    const evaluation = store.create(fixtureSuite());
+    for (let i = 0; i < 205; i++)
+      store.saveRun(
+        run(
+          `large-${String(i).padStart(3, "0")}`,
+          evaluation.id,
+          evaluation.suite,
+        ),
+      );
+    const summaries = [];
+    let cursor: number | undefined;
+    do {
+      const page = store.history(evaluation.id, cursor, 50);
+      summaries.push(...page.runs);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    assert.equal(summaries.length, 205);
+    assert.equal(new Set(summaries.map((item) => item.id)).size, 205);
+    assert.equal(JSON.stringify(summaries).includes("trace-marker"), false);
+    assert.deepEqual(
+      summaries.map((item) => item.sequence),
+      [...summaries.map((item) => item.sequence)].sort((a, b) => b - a),
+    );
+  } finally {
+    store.db.close();
+  }
+});
 test("best ranking spans older pages and excludes partial, failed, running and changed datasets", () => {
   const store = new Store(":memory:");
   try {
@@ -289,6 +319,15 @@ test("summary backfill is idempotent and recovery preserves historical definitio
     });
     assert.equal(store.history("e").runs.length, 2);
     assert.equal(store.history("e").runs[0].outcome, "failed");
+    assert.equal(store.history("e").runs[0].sequence, 2);
+    assert.match(
+      store.history("e").runs[0].definition.membership,
+      /^[a-f0-9]{64}$/,
+    );
+    assert.match(
+      store.history("e").runs[0].definition.questions.judgment.instructions,
+      /^[a-f0-9]{64}$/,
+    );
     const json = store.db
       .prepare("SELECT json FROM run_summaries ORDER BY position")
       .all();

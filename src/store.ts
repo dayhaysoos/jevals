@@ -12,6 +12,7 @@ import type {
   SelectedRun,
 } from "./types.js";
 import { metrics, questionMetrics, runOutcome } from "./questions.js";
+import { definitionFingerprint } from "./run-definition.js";
 import {
   decodeSuite,
   decodeRun,
@@ -22,7 +23,7 @@ import {
   type SnapshotEvaluation,
 } from "./snapshots.js";
 // Bump when derived metrics or projection shape change; historical JSON stays untouched.
-const projectionVersion = 2;
+const projectionVersion = 3;
 export class Store {
   readonly db: DatabaseSync;
   constructor(path: string, options: { starter?: boolean } = {}) {
@@ -160,6 +161,8 @@ export class Store {
       status: run.status,
       outcome: runOutcome(run),
       datasetKey: run.datasetKey,
+      sequence: position,
+      definition: definitionFingerprint(run.suite),
       questions: run.suite.questions.map(({ id, name, type }) => ({
         id,
         name,
