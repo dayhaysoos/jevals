@@ -944,10 +944,53 @@ footer {
   margin-top: 10px;
 }
 .case-diagnosis {
+  view-transition-name: case-diagnosis;
+  overflow: clip;
   margin: 22px 0 34px;
   padding: 22px 0 20px;
   border-top: 2px solid #171717;
   border-bottom: 1px solid var(--line);
+}
+.history-after-diagnosis {
+  view-transition-name: history-after-diagnosis;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-group(case-diagnosis),
+::view-transition-group(history-after-diagnosis) {
+  animation-duration: 300ms;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+::view-transition-old(case-diagnosis) {
+  animation: diagnosis-leave 110ms ease-out both;
+}
+::view-transition-new(case-diagnosis) {
+  animation: diagnosis-arrive 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes diagnosis-arrive {
+  from {
+    opacity: 0.35;
+    clip-path: inset(0 0 14% 0);
+    transform: translateY(-8px) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0);
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes diagnosis-leave {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(3px);
+  }
 }
 .case-diagnosis-empty h3,
 .case-diagnosis-heading h3,
@@ -1409,6 +1452,14 @@ footer {
   }
   .change-pair {
     grid-template-columns: 1fr;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(case-diagnosis),
+  ::view-transition-group(history-after-diagnosis),
+  ::view-transition-old(case-diagnosis),
+  ::view-transition-new(case-diagnosis) {
+    animation: none;
   }
 }
 .definition-panel {

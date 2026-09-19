@@ -1661,12 +1661,25 @@ try {
   const beforeDiagnosisScroll = await p
     .locator(".noul-grid-scroll")
     .evaluate((element) => element.scrollLeft);
+  await p.evaluate(() => {
+    window.__diagnosisTransitions = 0;
+    const start = document.startViewTransition.bind(document);
+    document.startViewTransition = (update) => {
+      window.__diagnosisTransitions++;
+      return start(update);
+    };
+  });
   await p
     .locator(".noul-quality-grid .quality-cell.miss button")
     .first()
     .click();
   await p.waitForURL(`**/runs?run=${historyIds[2]}`);
   await p.waitForSelector("#case-diagnosis .diagnosis-state.miss");
+  assert.equal(
+    await p.evaluate(() => window.__diagnosisTransitions),
+    1,
+    "pointer selection uses the coordinated diagnosis view transition",
+  );
   assert.equal(
     await p
       .locator(".quality-cell.inspecting button")

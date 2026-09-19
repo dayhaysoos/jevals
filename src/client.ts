@@ -490,7 +490,7 @@ function runHistoryMarkup(run: RunView | null) {
     run && question?.type === "noul"
       ? `${noulQualityGridMarkup(run)}${noulCaseInspectorMarkup(run)}`
       : '<div class="history-chart-scroll" tabindex="0" aria-label="Question quality trend. Use the run history table below for a text equivalent."><div id="quality-history-chart" class="history-chart"></div></div>';
-  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${loading ? " · Loading complete history…" : " · Complete history loaded"}</p></div></div><div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Case quality" : "Question quality"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Each question keeps its native metric; Jevals never combines unlike primitives into an overall score."}</p></div>${quality}<div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></section>`;
+  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${loading ? " · Loading complete history…" : " · Complete history loaded"}</p></div></div><div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Case quality" : "Question quality"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Each question keeps its native metric; Jevals never combines unlike primitives into an overall score."}</p></div>${quality}<div class="history-after-diagnosis"><div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
 }
 function updateSaveState() {
   const archiveButton = document.querySelector<HTMLButtonElement>(
@@ -972,9 +972,24 @@ function compactHistoryMarkup(
 ) {
   return `<div class="history"><h2 id="history-title" tabindex="-1">Run history</h2><p class="hint">${resultQuestion?.type === "score" ? "Best is ranked by lower mean absolute error, then pass rate," : "Best is ranked by accuracy, then lower Brier error,"} on the selected run’s exact case set. Incomplete runs are excluded.</p>${workspace.runs.length ? workspace.runs.map((r) => `<button class="history-row ${r.id === run?.id ? "selected" : ""}" data-run="${r.id}"><span><strong>${esc(r.name)}</strong><small>${new Date(r.createdAt).toLocaleString()} · ${esc(r.model)} · ${runOutcomeMarkup(r.outcome)}</small></span><span>${r.id === best?.id ? '<b class="best">Best on these cases</b>' : ""} ${r.questionMetrics[selectedQuestion]?.accuracy == null ? "—" : `${(r.questionMetrics[selectedQuestion]?.accuracy! * 100).toFixed(0)}%`}</span></button>`).join("") : '<p class="hint">Saved runs will appear here.</p>'}${best && !workspace.runs.some((r) => r.id === best.id) ? `<button class="history-row" data-run="${best.id}"><span><strong>${esc(best.name)}</strong><small>${new Date(best.createdAt).toLocaleString()} · ${esc(best.model)}</small></span><span><b class="best">Best on these cases</b> ${(best.questionMetrics[selectedQuestion].accuracy! * 100).toFixed(0)}%</span></button>` : ""}${workspace.runCursor !== null ? `<button id="load-older-runs" type="button" aria-busy="${workspace.isLoadingHistory}" ${workspace.isLoadingHistory ? "disabled" : ""}>Load older runs</button>` : ""}</div>`;
 }
+function renderDiagnosisChange(animate: boolean) {
+  const transitionDocument = document as Document & {
+    startViewTransition?: (update: () => void) => unknown;
+  };
+  if (
+    !animate ||
+    matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    !transitionDocument.startViewTransition
+  ) {
+    render();
+    return;
+  }
+  transitionDocument.startViewTransition(() => render());
+}
 async function selectHistoryRun(
   runId: string,
   cell: { key: string; runId: string; caseId: string } | null = null,
+  animateDiagnosis = false,
 ) {
   const id = workspace.id;
   const previousDataset = workspace.runs.find(
@@ -995,12 +1010,16 @@ async function selectHistoryRun(
       "",
       `/evaluations/${workspace.id}/runs?run=${encodeURIComponent(runId)}`,
     );
-    render();
+    renderDiagnosisChange(animateDiagnosis);
   } catch (error) {
     if (workspace.id === id) notify((error as Error).message, true);
   }
 }
-async function selectNoulCase(runId: string, caseId: string) {
+async function selectNoulCase(
+  runId: string,
+  caseId: string,
+  animateDiagnosis = true,
+) {
   const run = workspace.run;
   const question = historyQuestion(run);
   if (!run || question?.type !== "noul") return;
@@ -1014,10 +1033,10 @@ async function selectNoulCase(runId: string, caseId: string) {
     noulGridScrollLeft;
   if (run.id === runId) {
     selectedNoulCell = cell;
-    render();
+    renderDiagnosisChange(animateDiagnosis);
     return;
   }
-  await selectHistoryRun(runId, cell);
+  await selectHistoryRun(runId, cell, animateDiagnosis);
 }
 async function loadCompleteHistory() {
   const id = workspace.id;
@@ -1190,10 +1209,11 @@ function mountHistorySurface() {
     )
     .forEach(
       (button) =>
-        (button.onclick = () =>
+        (button.onclick = (event) =>
           void selectNoulCase(
             button.dataset.qualityRun!,
             button.dataset.qualityCase!,
+            event.detail > 0,
           )),
     );
   document
@@ -1202,10 +1222,11 @@ function mountHistorySurface() {
     )
     .forEach(
       (button) =>
-        (button.onclick = () =>
+        (button.onclick = (event) =>
           void selectNoulCase(
             button.dataset.qualityNavRun!,
             button.dataset.qualityNavCase!,
+            event.detail > 0,
           )),
     );
   const qualityScroll =
