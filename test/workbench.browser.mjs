@@ -284,7 +284,7 @@ try {
   const exported = await call("export_run", { runId: accepted.id });
   assert.equal(exported.run.evaluationId, created.id);
   await call("open_evaluation", { evaluationId: created.id, tab: "runs" });
-  await p.locator(`[data-run="${accepted.id}"]`).click();
+  await p.getByRole("link", { name: "Open full results" }).click();
   await p.waitForURL(`**/results?run=${accepted.id}`);
   await p.getByRole("button", { name: "Explicit refund", exact: true }).click();
   await p.screenshot({
@@ -1478,7 +1478,12 @@ try {
       const id = `history-${String(i).padStart(2, "0")}`;
       historyIds.push(id);
       const probability = i === 0 ? 0.99 : 0.8;
-      const c = historyEval.suite.cases[0];
+      const runSuite = structuredClone(historyEval.suite);
+      if (i >= 25) runSuite.model = "jev-history-revision";
+      if (i >= 30)
+        runSuite.questions[0].instructions =
+          "Decide whether the customer explicitly requests a refund.";
+      const c = runSuite.cases[0];
       const raw = {
         refund: { type: "noul", noul: probability },
         department: {
@@ -1496,13 +1501,13 @@ try {
         id,
         evaluationId: historyEval.id,
         createdAt: new Date(Date.UTC(2026, 8, 17, 12, 0, i)).toISOString(),
-        suite: historyEval.suite,
-        datasetKey: "history-fixture",
+        suite: runSuite,
+        datasetKey: i === 20 ? "alternate-history-fixture" : "history-fixture",
         status: "complete",
         results: [
           {
             case: c,
-            answers: decodeAnswers(historyEval.suite, c, raw),
+            answers: decodeAnswers(runSuite, c, raw),
             latencyMs: 20,
             inputTokens: 100,
             outputTokens: 5,
@@ -1580,12 +1585,58 @@ try {
   await p.waitForFunction(
     () => document.querySelector(".workspace")?.dataset.page === "runs",
   );
+  await p.waitForFunction(
+    () =>
+      document.querySelectorAll(".history-data [data-history-run]").length ===
+      35,
+  );
+  assert.equal(await p.locator("#quality-history-chart svg").count(), 1);
+  assert.equal(await p.locator("#status-history-chart svg").count(), 1);
+  assert.equal(await p.locator("#history-run-picker").count(), 1);
+  assert.ok(
+    (await p.locator("#quality-history-chart a").count()) > 0,
+    "chart points are keyboard-selectable links",
+  );
+  assert.equal(
+    await p.locator("#status-history-chart a").count(),
+    0,
+    "status annotations do not duplicate the run selection tab stops",
+  );
+  assert.equal(
+    await p.locator("#resource-history-chart a").count(),
+    0,
+    "resource annotations do not duplicate the run selection tab stops",
+  );
+  assert.match(
+    await p
+      .locator("#quality-history-chart a")
+      .first()
+      .getAttribute("aria-label"),
+    /.+: .+ · run \d+ · .+ · (complete|partial|failed|running)/,
+    "chart links name their run and question context",
+  );
+  const chartTitles = await p
+    .locator("#quality-history-chart title")
+    .allTextContents();
+  assert.ok(
+    chartTitles.filter((text) => text.includes("Case set changed")).length >= 2,
+    "dataset transitions render as boundaries",
+  );
+  assert.ok(chartTitles.some((text) => text.includes("Model changed")));
+  assert.ok(chartTitles.some((text) => text.includes("instructions changed")));
+  await p.locator("#resource-metric").selectOption("latencyMs");
+  assert.match(
+    await p.locator("#resource-history-chart").innerText(),
+    /Summed request latency/,
+  );
   const historyVisualDir = mkdtempSync(join(tmpdir(), "jevals-history-"));
   await p.screenshot({
     path: join(historyVisualDir, "history-desktop.png"),
     fullPage: true,
   });
   await p.setViewportSize({ width: 390, height: 844 });
+  await p.locator("#history-run-picker").selectOption(historyIds[0]);
+  await p.waitForURL(`**/runs?run=${historyIds[0]}`);
   await p.screenshot({
     path: join(historyVisualDir, "history-mobile.png"),
     fullPage: true,
@@ -1595,7 +1646,12 @@ try {
     true,
   );
   await p.setViewportSize({ width: 1440, height: 950 });
-  await p.locator(`[data-run="${historyIds[0]}"]`).click();
+  await p.locator(".history-data summary").click();
+  await p
+    .locator(`.history-data [data-history-run="${historyIds[0]}"]`)
+    .click();
+  await p.waitForURL(`**/runs?run=${historyIds[0]}`);
+  await p.getByRole("link", { name: "Open full results" }).click();
   await p.waitForURL(`**/results?run=${historyIds[0]}`);
   assert.equal(await p.locator(".choice-distribution").count(), 1);
   assert.match(
@@ -1611,17 +1667,12 @@ try {
   await p.waitForFunction(
     () => document.querySelector(".workspace")?.dataset.page === "runs",
   );
-  await p.getByRole("button", { name: "Load older runs", exact: true }).click();
   await p.waitForFunction(
-    () => document.querySelectorAll(".history [data-run]").length === 35,
+    () =>
+      document.querySelectorAll(".history-data [data-history-run]").length ===
+      35,
   );
   assert.equal(await p.locator("#load-older-runs").count(), 0);
-  assert.equal(
-    await p
-      .locator("#history-title")
-      .evaluate((el) => document.activeElement === el),
-    true,
-  );
   assert.equal(traceFetches, 1, "loading history does not re-fetch traces");
   const historyExport = await call("export_run", { runId: historyIds[0] });
   assert.deepEqual(
@@ -1649,7 +1700,12 @@ try {
   await p.waitForFunction(
     () => document.querySelector(".workspace")?.dataset.page === "runs",
   );
-  await p.locator(`[data-run="${historyIds.at(-1)}"]`).click();
+  await p.locator(".history-data summary").click();
+  await p
+    .locator(`.history-data [data-history-run="${historyIds.at(-1)}"]`)
+    .click();
+  await p.waitForURL(`**/runs?run=${historyIds.at(-1)}`);
+  await p.getByRole("link", { name: "Open full results" }).click();
   await p.waitForURL(`**/results?run=${historyIds.at(-1)}`);
   releaseTrace();
   await p.waitForTimeout(100);

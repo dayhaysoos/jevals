@@ -1,0 +1,424 @@
+import * as Plot from "@observablehq/plot";
+import { rankRuns } from "./run-ranking.js";
+import { runHistoryChanges } from "./run-history.js";
+import type { RunSummary } from "./types.js";
+
+export type ResourceMetric =
+  "cost" | "inputTokens" | "outputTokens" | "totalTokens" | "latencyMs";
+
+interface HistoryDatum {
+  run: RunSummary;
+  runId: string;
+  index: number;
+  lane: string;
+  value: number;
+  segment: string;
+  best: boolean;
+  partial: boolean;
+  label: string;
+}
+
+interface ResourceDatum {
+  run: RunSummary;
+  runId: string;
+  index: number;
+  value: number;
+  segment: string;
+  label: string;
+}
+
+function orderedRuns(runs: RunSummary[]) {
+  return [...runs].sort(
+    (a, b) => a.sequence - b.sequence || a.id.localeCompare(b.id),
+  );
+}
+
+function segments(runs: RunSummary[]) {
+  const result = new Map<string, string>();
+  let segment = 0;
+  let dataset: string | undefined;
+  for (const run of runs) {
+    if (dataset !== run.datasetKey) {
+      segment++;
+      dataset = run.datasetKey;
+    }
+    result.set(run.id, `${run.datasetKey}:${segment}`);
+  }
+  return result;
+}
+
+function questionRows(runs: RunSummary[]) {
+  const segment = segments(runs);
+  const questions = new Map<
+    string,
+    { id: string; name: string; type: string }
+  >();
+  for (const run of runs)
+    for (const question of run.questions) questions.set(question.id, question);
+  const lanes = [...questions.values()].map((question) => ({
+    ...question,
+    lane: `${question.name} · ${question.type} · ${question.type === "score" ? "pass rate" : "accuracy"}`,
+  }));
+  const best = new Set<string>();
+  for (const question of lanes) {
+    const datasets = new Set(runs.map((run) => run.datasetKey));
+    for (const datasetKey of datasets) {
+      const winner = rankRuns(
+        runs
+          .filter((run) => run.questionMetrics[question.id])
+          .map((run) => ({
+            run,
+            outcome: run.outcome,
+            metrics: run.questionMetrics[question.id],
+          })),
+        datasetKey,
+      );
+      if (winner) best.add(`${question.id}:${winner.id}`);
+    }
+  }
+  const rows: HistoryDatum[] = [];
+  runs.forEach((run, index) => {
+    for (const question of lanes) {
+      const value = run.questionMetrics[question.id]?.accuracy;
+      if (value === null || value === undefined) continue;
+      rows.push({
+        run,
+        runId: run.id,
+        index: index + 1,
+        lane: question.lane,
+        value,
+        segment: `${question.id}:${segment.get(run.id)}`,
+        best: best.has(`${question.id}:${run.id}`),
+        partial: run.outcome !== "complete",
+        label: `${question.name}: ${Math.round(value * 100)}% · run ${index + 1} · ${new Date(run.createdAt).toLocaleString()} · ${run.outcome}`,
+      });
+    }
+  });
+  return { rows, lanes: lanes.map((question) => question.lane) };
+}
+
+function changeMarkers(runs: RunSummary[]) {
+  return runs.flatMap((run, index) => {
+    if (index === 0) return [];
+    const previous = runs[index - 1];
+    const change = runHistoryChanges(previous, run);
+    return change.labels.length
+      ? [
+          {
+            index: index + 1,
+            dataset: change.datasetChanged,
+            label: change.labels.join(" · "),
+          },
+        ]
+      : [];
+  });
+}
+
+function resourceValue(run: RunSummary, metric: ResourceMetric) {
+  if (metric === "totalTokens")
+    return run.metrics.inputTokens + run.metrics.outputTokens;
+  return run.metrics[metric];
+}
+
+function resourceLabel(metric: ResourceMetric) {
+  switch (metric) {
+    case "cost":
+      return "Estimated cost";
+    case "inputTokens":
+      return "Input tokens";
+    case "outputTokens":
+      return "Output tokens";
+    case "totalTokens":
+      return "Total tokens";
+    case "latencyMs":
+      return "Summed request latency";
+  }
+}
+
+function formatResource(metric: ResourceMetric, value: number) {
+  if (metric === "cost") return `$${value.toFixed(6)}`;
+  if (metric === "latencyMs") return `${(value / 1000).toFixed(2)}s`;
+  return value.toLocaleString();
+}
+
+function decorateLinks(container: HTMLElement, runs: Map<string, RunSummary>) {
+  for (const link of container.querySelectorAll<SVGAElement>("a")) {
+    const href =
+      link.getAttribute("href") ??
+      link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ??
+      link.href?.baseVal ??
+      "";
+    const id = new URL(href, location.href).searchParams.get("run");
+    const run = id ? runs.get(id) : undefined;
+    if (!run) continue;
+    link.dataset.historyRun = id!;
+    link.setAttribute(
+      "aria-label",
+      link.querySelector("title")?.textContent ??
+        `Select run from ${new Date(run.createdAt).toLocaleString()}`,
+    );
+  }
+}
+
+export interface RunHistoryChartOptions {
+  quality: HTMLElement;
+  status: HTMLElement;
+  resources: HTMLElement;
+  runs: RunSummary[];
+  selectedId?: string;
+  evaluationId: string;
+  resourceMetric: ResourceMetric;
+  onSelect: (runId: string) => void;
+}
+
+/** Owns Plot rendering and resize behavior; application selection stays outside. */
+export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
+  const runs = orderedRuns(options.runs);
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  const { rows, lanes } = questionRows(runs);
+  const markers = changeMarkers(runs);
+  const segment = segments(runs);
+  const render = () => {
+    const width = Math.max(620, options.quality.clientWidth || 620);
+    const href = (runId: string) =>
+      `/evaluations/${encodeURIComponent(options.evaluationId)}/runs?run=${encodeURIComponent(runId)}`;
+    const complete = rows.filter((row) => !row.partial);
+    const selected = rows.filter((row) => row.runId === options.selectedId);
+    const quality = Plot.plot({
+      width,
+      height: Math.max(230, lanes.length * 148 + 60),
+      marginTop: 22,
+      marginRight: 28,
+      marginBottom: 42,
+      marginLeft: 54,
+      style: { fontFamily: "Inter, sans-serif", fontSize: "12px" },
+      x: {
+        domain: [1, Math.max(1, runs.length)],
+        label: "Saved run →",
+        ticks: Math.min(10, runs.length),
+        tickFormat: (value) => `#${value}`,
+      },
+      y: {
+        domain: [0, 1],
+        label: null,
+        grid: true,
+        insetTop: 22,
+        insetBottom: 4,
+        ticks: 3,
+        tickFormat: (value) => `${Math.round(Number(value) * 100)}%`,
+      },
+      fy: { axis: null, domain: lanes, label: null, padding: 0.22 },
+      marks: [
+        ...markers.map((marker) =>
+          Plot.ruleX([marker], {
+            x: "index",
+            stroke: marker.dataset ? "#8a6d1f" : "#b8b8b8",
+            strokeDasharray: marker.dataset ? "5,4" : "2,4",
+            strokeWidth: marker.dataset ? 1.5 : 1,
+            title: "label",
+          }),
+        ),
+        Plot.lineY(complete, {
+          x: "index",
+          y: "value",
+          fy: "lane",
+          z: "segment",
+          stroke: "#525252",
+          strokeWidth: 1.75,
+        }),
+        Plot.dot(rows, {
+          x: "index",
+          y: "value",
+          fy: "lane",
+          fill: (row) => (row.partial ? "#a46711" : "#ffffff"),
+          stroke: (row) => (row.partial ? "#a46711" : "#404040"),
+          strokeWidth: 1.5,
+          r: 4,
+          href: (row) => href(row.runId),
+          title: "label",
+        }),
+        Plot.dot(
+          rows.filter((row) => row.best),
+          {
+            x: "index",
+            y: "value",
+            fy: "lane",
+            fill: "none",
+            stroke: "#245c48",
+            strokeWidth: 2,
+            r: 7,
+            title: (row) => `Best observed · ${row.label}`,
+            pointerEvents: "none",
+          },
+        ),
+        Plot.dot(selected, {
+          x: "index",
+          y: "value",
+          fy: "lane",
+          fill: "#171717",
+          stroke: "#ffffff",
+          strokeWidth: 2,
+          r: 6,
+          title: "label",
+          pointerEvents: "none",
+        }),
+        Plot.text(
+          lanes.map((lane) => ({ lane })),
+          {
+            fy: "lane",
+            text: "lane",
+            frameAnchor: "top-left",
+            dx: 4,
+            dy: 4,
+            fontWeight: 600,
+            fill: "#404040",
+          },
+        ),
+        Plot.tip(
+          rows,
+          Plot.pointerX({
+            x: "index",
+            y: "value",
+            fy: "lane",
+            title: "label",
+          }),
+        ),
+      ],
+    });
+    options.quality.replaceChildren(quality);
+
+    const statusRows = runs.map((run, index) => ({
+      run,
+      runId: run.id,
+      index: index + 1,
+      value: 0,
+      label: `Run ${index + 1} · ${run.outcome} · ${new Date(run.createdAt).toLocaleString()}`,
+    }));
+    const status = Plot.plot({
+      width,
+      height: 54,
+      marginTop: 8,
+      marginRight: 28,
+      marginBottom: 8,
+      marginLeft: 54,
+      style: { fontFamily: "Inter, sans-serif", fontSize: "12px" },
+      x: { domain: [1, Math.max(1, runs.length)], axis: null },
+      y: { domain: [-1, 1], axis: null },
+      marks: [
+        Plot.ruleY([0], { stroke: "#e5e5e5" }),
+        ...markers.map((marker) =>
+          Plot.ruleX([marker], {
+            x: "index",
+            stroke: marker.dataset ? "#8a6d1f" : "#b8b8b8",
+            strokeDasharray: marker.dataset ? "5,4" : "2,4",
+            title: "label",
+          }),
+        ),
+        Plot.dot(statusRows, {
+          x: "index",
+          y: "value",
+          fill: (row) =>
+            row.run.outcome === "failed"
+              ? "#9b3028"
+              : row.run.outcome === "partial"
+                ? "#a46711"
+                : row.run.outcome === "running"
+                  ? "#3155bf"
+                  : "#737373",
+          r: (row) => (row.run.outcome === "complete" ? 2.5 : 5),
+          title: "label",
+        }),
+      ],
+    });
+    options.status.replaceChildren(status);
+
+    const resourceRows: ResourceDatum[] = runs.flatMap((run, index) => {
+      const value = resourceValue(run, options.resourceMetric);
+      return value === null
+        ? []
+        : [
+            {
+              run,
+              runId: run.id,
+              index: index + 1,
+              value,
+              segment: segment.get(run.id)!,
+              label: `${resourceLabel(options.resourceMetric)}: ${formatResource(options.resourceMetric, value)} · run ${index + 1} · ${new Date(run.createdAt).toLocaleString()}`,
+            },
+          ];
+    });
+    const resource = Plot.plot({
+      width,
+      height: 190,
+      marginTop: 18,
+      marginRight: 28,
+      marginBottom: 42,
+      marginLeft: 86,
+      style: { fontFamily: "Inter, sans-serif", fontSize: "12px" },
+      x: {
+        domain: [1, Math.max(1, runs.length)],
+        label: "Saved run →",
+        ticks: Math.min(10, runs.length),
+        tickFormat: (value) => `#${value}`,
+      },
+      y: {
+        label: resourceLabel(options.resourceMetric),
+        grid: true,
+        tickFormat: (value) =>
+          formatResource(options.resourceMetric, Number(value)),
+      },
+      marks: [
+        Plot.lineY(resourceRows, {
+          x: "index",
+          y: "value",
+          z: "segment",
+          stroke: "#3155bf",
+          strokeWidth: 1.75,
+        }),
+        Plot.dot(resourceRows, {
+          x: "index",
+          y: "value",
+          fill: (row) =>
+            row.runId === options.selectedId ? "#3155bf" : "#ffffff",
+          stroke: "#3155bf",
+          strokeWidth: 1.5,
+          r: (row) => (row.runId === options.selectedId ? 6 : 4),
+          title: "label",
+        }),
+        Plot.tip(
+          resourceRows,
+          Plot.pointerX({ x: "index", y: "value", title: "label" }),
+        ),
+      ],
+    });
+    options.resources.replaceChildren(resource);
+    decorateLinks(options.quality, byId);
+    decorateLinks(options.status, byId);
+    decorateLinks(options.resources, byId);
+  };
+  const click = (event: Event) => {
+    const link = (event.target as Element).closest<SVGAElement>("a");
+    if (!link) return;
+    const runId =
+      link.dataset.historyRun ??
+      new URL(
+        link.getAttribute("href") ?? link.href?.baseVal ?? "",
+        location.href,
+      ).searchParams.get("run");
+    if (!runId) return;
+    event.preventDefault();
+    options.onSelect(runId);
+  };
+  options.quality.addEventListener("click", click);
+  options.status.addEventListener("click", click);
+  options.resources.addEventListener("click", click);
+  render();
+  const observer = new ResizeObserver(() => render());
+  observer.observe(options.quality);
+  return () => {
+    observer.disconnect();
+    options.quality.removeEventListener("click", click);
+    options.status.removeEventListener("click", click);
+    options.resources.removeEventListener("click", click);
+  };
+}

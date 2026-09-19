@@ -6,7 +6,7 @@ import {
   upsertQuestion,
 } from "./question-authoring.js";
 import "./style.css";
-import { type EvaluationSummary } from "./types.js";
+import { type EvaluationSummary, type RunView } from "./types.js";
 import { metrics, questionResults, runOutcome } from "./questions.js";
 import {
   esc,
@@ -24,6 +24,17 @@ import { decodeSuite } from "./snapshots.js";
 import { api } from "./api.js";
 import { registerWebMCP } from "./webmcp.js";
 import { stateObject, stateErrors, validateSchema } from "./state-schema.js";
+import {
+  compareRuns,
+  previousComparableRun,
+  type CaseTransition,
+} from "./run-comparison.js";
+import {
+  mountRunHistoryCharts,
+  type ResourceMetric,
+} from "./run-history-chart.js";
+import { runHistoryChanges } from "./run-history.js";
+import { rankRuns } from "./run-ranking.js";
 const root = document.querySelector<HTMLDivElement>("#app")!;
 let evaluations: EvaluationSummary[] = [];
 let tab = "results";
@@ -69,6 +80,15 @@ const workspace = new EvaluationWorkspace({
 let configured = false;
 let selectedQuestion = "judgment";
 let active: string | null = null;
+let resourceMetric: ResourceMetric = "cost";
+let historyLoadingFor: string | null = null;
+let historyLoadVersion = 0;
+let comparisonBaseline: RunView | null = null;
+let comparisonBaselineFor: string | null = null;
+let comparisonBaselineState: "idle" | "loading" | "ready" | "none" | "error" =
+  "idle";
+let comparisonBaselineError = "";
+let disposeHistoryCharts: (() => void) | null = null;
 const pendingRuns = new Set<string>();
 function isRunning(id: string) {
   return (
@@ -97,6 +117,142 @@ function runOutcomeMarkup(outcome: ReturnType<typeof runOutcome>) {
         ? '<path d="m6 6 12 12M18 6 6 18"/>'
         : "";
   return `<span class="run-outcome ${outcome}" data-run-outcome="${outcome}">${icon ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>` : ""}${label}</span>`;
+}
+function resetComparison() {
+  comparisonBaseline = null;
+  comparisonBaselineFor = null;
+  comparisonBaselineState = "idle";
+  comparisonBaselineError = "";
+}
+function orderedHistory() {
+  return [...workspace.runs].sort(
+    (a, b) => a.sequence - b.sequence || a.id.localeCompare(b.id),
+  );
+}
+function percent(value: number | null) {
+  return value === null ? "—" : `${(value * 100).toFixed(1)}%`;
+}
+function signed(value: number | null, scale = 1, suffix = "") {
+  if (value === null) return "—";
+  const amount = value * scale;
+  return `${amount > 0 ? "+" : ""}${amount.toFixed(scale === 100 ? 1 : 3)}${suffix}`;
+}
+function resourceAmount(key: ResourceMetric, value: number | null) {
+  if (value === null) return "—";
+  if (key === "cost") return money(value);
+  if (key === "latencyMs") return `${(value / 1000).toFixed(2)}s`;
+  return value.toLocaleString();
+}
+function transitionLabel(value: CaseTransition) {
+  return {
+    improved: "Improved",
+    regressed: "Regressed",
+    unchanged: "Unchanged",
+    "newly-errored": "New error",
+    recovered: "Recovered",
+  }[value];
+}
+function comparisonInspectorMarkup(run: RunView | null) {
+  if (!run) return "";
+  const summary = workspace.runs.find((item) => item.id === run.id);
+  const base = `<div class="inspector-heading"><div><h2>Selected run</h2><p>${new Date(run.createdAt).toLocaleString()} · ${esc(run.suite.model)} · ${runOutcomeMarkup(runOutcome(run))}</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(run.id)}" data-result-run="${esc(run.id)}">Open full results</a></div><dl class="run-facts"><div><dt>Case set</dt><dd>${summary ? `Cohort ${esc(summary.datasetKey.slice(0, 8))}` : "Saved dataset"}</dd></div><div><dt>Input tokens</dt><dd>${metrics(run).inputTokens.toLocaleString()}</dd></div><div><dt>Output tokens</dt><dd>${metrics(run).outputTokens.toLocaleString()}</dd></div><div><dt>Latency</dt><dd>${(metrics(run).latencyMs / 1000).toFixed(2)}s</dd></div><div><dt>Estimated cost</dt><dd>${money(metrics(run).cost)}</dd></div></dl>`;
+  if (comparisonBaselineState === "loading")
+    return `${base}<div class="comparison-state" role="status"><strong>Finding the previous comparable run…</strong><span>Definitions and case results remain trace-free while this loads.</span></div>`;
+  if (comparisonBaselineState === "error")
+    return `${base}<div class="comparison-state error"><strong>Could not load the comparison baseline.</strong><span>${esc(comparisonBaselineError)}</span></div>`;
+  if (comparisonBaselineState === "none" || !comparisonBaseline)
+    return `${base}<div class="comparison-state"><strong>First run on this exact case set</strong><span>There is no earlier comparable run, so Jevals is not showing deltas.</span></div>`;
+  const comparison = compareRuns(comparisonBaseline, run);
+  if (!comparison.comparable)
+    return `${base}<div class="comparison-state"><strong>Not comparable</strong><span>${esc(comparison.reason)}</span></div>`;
+  const beforeDate = new Date(comparisonBaseline.createdAt).toLocaleString();
+  const metricRows = comparison.metrics
+    .map((item) => {
+      const primaryClass =
+        item.primaryDelta === null || item.primaryDelta === 0
+          ? ""
+          : item.primaryDelta > 0
+            ? "good"
+            : "bad";
+      const secondaryClass =
+        item.secondaryDelta === null || item.secondaryDelta === 0
+          ? ""
+          : item.secondaryDelta < 0
+            ? "good"
+            : "bad";
+      return `<tr><th scope="row"><strong>${esc(item.questionName)}</strong><small>${esc(item.type)}</small></th><td>${esc(item.primaryLabel)}<small>${percent(item.primaryBefore)} → ${percent(item.primaryAfter)}</small></td><td class="${primaryClass}">${signed(item.primaryDelta, 100, " pts")}</td><td>${esc(item.secondaryLabel)}<small>${item.secondaryBefore?.toFixed(3) ?? "—"} → ${item.secondaryAfter?.toFixed(3) ?? "—"}</small></td><td class="${secondaryClass}">${signed(item.secondaryDelta)}</td></tr>`;
+    })
+    .join("");
+  const definitionMarkup = comparison.definitions.length
+    ? `<div class="definition-changes"><h3>Definition changes</h3>${comparison.definitions.map((change) => `<details><summary>${esc(change.label)}</summary><div class="change-pair"><div><strong>Previous</strong><p>${esc(change.before ?? "Not present")}</p></div><div><strong>Selected</strong><p>${esc(change.after ?? "Not present")}</p></div></div></details>`).join("")}</div>`
+    : '<div class="definition-changes"><h3>Definition changes</h3><p class="hint">No model, prompt, criteria, threshold, rubric, option, or question-set changes.</p></div>';
+  const transitionOrder: CaseTransition[] = [
+    "regressed",
+    "newly-errored",
+    "improved",
+    "recovered",
+    "unchanged",
+  ];
+  const caseGroups = transitionOrder
+    .map((transition) => ({
+      transition,
+      rows: comparison.cases.filter((item) => item.transition === transition),
+    }))
+    .filter((group) => group.rows.length);
+  const caseMarkup = caseGroups
+    .map(
+      (group) =>
+        `<details ${["regressed", "newly-errored"].includes(group.transition) ? "open" : ""}><summary><span class="transition ${group.transition}">${transitionLabel(group.transition)}</span><b>${group.rows.length}</b></summary><div class="table-wrap"><table><thead><tr><th>Case</th><th>Question</th><th>Previous</th><th>Selected</th></tr></thead><tbody>${group.rows.map((item) => `<tr><th scope="row">${esc(item.caseName)}</th><td>${esc(item.questionName)}</td><td>${esc(item.before)}</td><td>${esc(item.after)}</td></tr>`).join("")}</tbody></table></div></details>`,
+    )
+    .join("");
+  const resources = comparison.resources!;
+  const resourceKeys: ResourceMetric[] = [
+    "cost",
+    "inputTokens",
+    "outputTokens",
+    "totalTokens",
+    "latencyMs",
+  ];
+  const resourceNames: Record<ResourceMetric, string> = {
+    cost: "Estimated cost",
+    inputTokens: "Input tokens",
+    outputTokens: "Output tokens",
+    totalTokens: "Total tokens",
+    latencyMs: "Summed latency",
+  };
+  return `${base}<p class="comparison-baseline">Compared with the nearest earlier run on this exact case set · ${beforeDate}</p><div class="comparison-section"><h3>Metric changes</h3><div class="table-wrap"><table class="metric-change-table"><thead><tr><th>Question</th><th>Primary metric</th><th>Δ</th><th>Secondary metric</th><th>Δ</th></tr></thead><tbody>${metricRows}</tbody></table></div></div>${definitionMarkup}<div class="comparison-section"><h3>Case × question changes</h3>${caseMarkup || '<p class="hint">No comparable case results are available.</p>'}</div><div class="comparison-section"><h3>Resource changes</h3><div class="table-wrap"><table><thead><tr><th>Measure</th><th>Previous</th><th>Selected</th><th>Δ</th></tr></thead><tbody>${resourceKeys.map((key) => `<tr><th scope="row">${resourceNames[key]}</th><td>${resourceAmount(key, resources.before[key])}</td><td>${resourceAmount(key, resources.after[key])}</td><td>${resourceAmount(key, resources.delta[key])}</td></tr>`).join("")}</tbody></table></div></div>`;
+}
+function historyTableMarkup() {
+  const runs = orderedHistory();
+  const questions = new Map<string, { name: string; type: string }>();
+  for (const run of runs)
+    for (const question of run.questions) questions.set(question.id, question);
+  const columns = [...questions.entries()];
+  const best = new Map<string, string[]>();
+  for (const [questionId, question] of columns)
+    for (const datasetKey of new Set(runs.map((run) => run.datasetKey))) {
+      const winner = rankRuns(
+        runs
+          .filter((run) => run.questionMetrics[questionId])
+          .map((run) => ({
+            run,
+            outcome: run.outcome,
+            metrics: run.questionMetrics[questionId],
+          })),
+        datasetKey,
+      );
+      if (winner)
+        best.set(winner.id, [...(best.get(winner.id) ?? []), question.name]);
+    }
+  return `<details class="history-data"><summary>Select a run or view exact values and changes</summary><div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Case set</th><th>Changes</th><th>Best observed</th>${columns.map(([, question]) => `<th>${esc(question.name)}<small>${question.type} · ${question.type === "score" ? "Pass rate" : "Accuracy"}</small></th>`).join("")}<th>Cost</th><th>Tokens</th><th>Latency</th></tr></thead><tbody>${runs.map((run, index) => `<tr class="${run.id === workspace.run?.id ? "selected-run-row" : ""}"><th scope="row"><button class="table-run-link" data-history-run="${esc(run.id)}">#${index + 1}<small>${new Date(run.createdAt).toLocaleString()}</small></button></th><td>${runOutcomeMarkup(run.outcome)}</td><td>${esc(run.datasetKey.slice(0, 8))}</td><td>${index === 0 ? "Initial run" : esc(runHistoryChanges(runs[index - 1], run).labels.join(" · ") || "None")}</td><td>${esc(best.get(run.id)?.join(" · ") ?? "—")}</td>${columns.map(([id]) => `<td>${percent(run.questionMetrics[id]?.accuracy ?? null)}</td>`).join("")}<td>${money(run.metrics.cost)}</td><td>${(run.metrics.inputTokens + run.metrics.outputTokens).toLocaleString()}</td><td>${(run.metrics.latencyMs / 1000).toFixed(2)}s</td></tr>`).join("")}</tbody></table></div></details>`;
+}
+function runHistoryMarkup(run: RunView | null) {
+  const runs = orderedHistory();
+  const loading =
+    historyLoadingFor === workspace.id || workspace.runCursor !== null;
+  if (!runs.length)
+    return `<section class="run-history-surface"><div class="history-title"><div><h2>Run history</h2><p>Quality and resource trends will appear here after the first saved run.</p></div></div><div class="empty"><h3>Your first point starts the timeline.</h3><p>Run this jeval to save its immutable definition, case set, results, and resources.</p></div></section>`;
+  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${loading ? " · Loading complete history…" : " · Complete history loaded"}</p></div><div class="history-legend" aria-label="Chart legend"><span><i class="legend-line"></i>Complete</span><span><i class="legend-partial"></i>Partial</span><span><i class="legend-best"></i>Best observed</span><span><i class="legend-boundary"></i>Case-set boundary</span></div></div><p class="history-explainer">Each question keeps its own quality lane. Lines stop when the cases or answer key change; Jevals never combines these lanes into an overall score.</p><label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label><div id="history-load-status" class="sr-only" role="status">${loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="history-chart-scroll" tabindex="0" aria-label="Question quality trends. Use the run history table below for a text equivalent."><div id="quality-history-chart" class="history-chart"></div></div><div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></section>`;
 }
 function updateSaveState() {
   const archiveButton = document.querySelector<HTMLButtonElement>(
@@ -307,6 +463,8 @@ async function navigate(
     if (!["results", "cases", "definition", "runs"].includes(nextTab))
       throw Error("Unknown evaluation page.");
     let list: { evaluations: EvaluationSummary[]; configured: boolean };
+    const previousEvaluation = workspace.id;
+    const previousRun = workspace.run?.id;
     const opened = await workspace.navigate(
       id,
       async () => {
@@ -322,6 +480,14 @@ async function navigate(
     evaluations = list!.evaluations;
     configured = list!.configured;
     active = runId;
+    historyLoadVersion++;
+    historyLoadingFor = null;
+    if (
+      previousEvaluation !== id ||
+      previousRun !== workspace.run?.id ||
+      nextTab !== "runs"
+    )
+      resetComparison();
     schemaOpen = false;
     disclosures.clear();
     if (push)
@@ -329,7 +495,7 @@ async function navigate(
         {},
         "",
         id
-          ? `/evaluations/${id}/${nextTab}${runId && nextTab === "results" ? `?run=${encodeURIComponent(runId)}` : ""}`
+          ? `/evaluations/${id}/${nextTab}${runId && ["results", "runs"].includes(nextTab) ? `?run=${encodeURIComponent(runId)}` : ""}`
           : "/",
       );
     render();
@@ -555,8 +721,166 @@ function refreshCaseState() {
   );
   bindCaseState();
 }
+function compactHistoryMarkup(
+  run: RunView | null,
+  resultQuestion: RunView["suite"]["questions"][number] | undefined,
+  best: (typeof workspace.bestRuns)[string] | undefined,
+) {
+  return `<div class="history"><h2 id="history-title" tabindex="-1">Run history</h2><p class="hint">${resultQuestion?.type === "score" ? "Best is ranked by lower mean absolute error, then pass rate," : "Best is ranked by accuracy, then lower Brier error,"} on the selected run’s exact case set. Incomplete runs are excluded.</p>${workspace.runs.length ? workspace.runs.map((r) => `<button class="history-row ${r.id === run?.id ? "selected" : ""}" data-run="${r.id}"><span><strong>${esc(r.name)}</strong><small>${new Date(r.createdAt).toLocaleString()} · ${esc(r.model)} · ${runOutcomeMarkup(r.outcome)}</small></span><span>${r.id === best?.id ? '<b class="best">Best on these cases</b>' : ""} ${r.questionMetrics[selectedQuestion]?.accuracy == null ? "—" : `${(r.questionMetrics[selectedQuestion]?.accuracy! * 100).toFixed(0)}%`}</span></button>`).join("") : '<p class="hint">Saved runs will appear here.</p>'}${best && !workspace.runs.some((r) => r.id === best.id) ? `<button class="history-row" data-run="${best.id}"><span><strong>${esc(best.name)}</strong><small>${new Date(best.createdAt).toLocaleString()} · ${esc(best.model)}</small></span><span><b class="best">Best on these cases</b> ${(best.questionMetrics[selectedQuestion].accuracy! * 100).toFixed(0)}%</span></button>` : ""}${workspace.runCursor !== null ? `<button id="load-older-runs" type="button" aria-busy="${workspace.isLoadingHistory}" ${workspace.isLoadingHistory ? "disabled" : ""}>Load older runs</button>` : ""}</div>`;
+}
+async function selectHistoryRun(runId: string) {
+  const id = workspace.id;
+  resetComparison();
+  try {
+    if (!(await workspace.selectRun(runId))) return;
+    active = runId;
+    tab = "runs";
+    history.pushState(
+      {},
+      "",
+      `/evaluations/${workspace.id}/runs?run=${encodeURIComponent(runId)}`,
+    );
+    render();
+  } catch (error) {
+    if (workspace.id === id) notify((error as Error).message, true);
+  }
+}
+async function loadCompleteHistory() {
+  const id = workspace.id;
+  if (
+    !id ||
+    tab !== "runs" ||
+    workspace.runCursor === null ||
+    historyLoadingFor === id
+  )
+    return;
+  const version = ++historyLoadVersion;
+  historyLoadingFor = id;
+  document.querySelector("#history-load-status")!.textContent =
+    "Loading older run summaries.";
+  try {
+    while (
+      workspace.id === id &&
+      tab === "runs" &&
+      version === historyLoadVersion &&
+      workspace.runCursor !== null
+    ) {
+      if (!(await workspace.loadMoreRuns())) break;
+      if (workspace.id === id && tab === "runs") render();
+    }
+  } catch (error) {
+    if (workspace.id === id && tab === "runs")
+      notify((error as Error).message, true);
+  } finally {
+    if (historyLoadingFor === id) historyLoadingFor = null;
+    if (workspace.id === id && tab === "runs" && version === historyLoadVersion)
+      render();
+  }
+}
+async function loadComparisonBaseline() {
+  const run = workspace.run;
+  const id = workspace.id;
+  if (
+    !id ||
+    tab !== "runs" ||
+    !run ||
+    workspace.runCursor !== null ||
+    historyLoadingFor === id ||
+    comparisonBaselineFor === run.id
+  )
+    return;
+  const baseline = previousComparableRun(workspace.runs, run.id);
+  comparisonBaselineFor = run.id;
+  comparisonBaseline = null;
+  comparisonBaselineError = "";
+  if (!baseline) {
+    comparisonBaselineState = "none";
+    render();
+    return;
+  }
+  comparisonBaselineState = "loading";
+  render();
+  const selectedId = run.id;
+  try {
+    const payload = await api(
+      `/api/runs/${encodeURIComponent(baseline.id)}/view`,
+    );
+    if (
+      workspace.id !== id ||
+      tab !== "runs" ||
+      workspace.run?.id !== selectedId ||
+      comparisonBaselineFor !== selectedId
+    )
+      return;
+    comparisonBaseline = payload.run;
+    comparisonBaselineState = "ready";
+  } catch (error) {
+    if (
+      workspace.id !== id ||
+      workspace.run?.id !== selectedId ||
+      comparisonBaselineFor !== selectedId
+    )
+      return;
+    comparisonBaselineState = "error";
+    comparisonBaselineError = (error as Error).message;
+  }
+  render();
+}
+function mountHistorySurface() {
+  if (tab !== "runs" || !workspace.id) return;
+  const quality = document.querySelector<HTMLElement>("#quality-history-chart");
+  const status = document.querySelector<HTMLElement>("#status-history-chart");
+  const resources = document.querySelector<HTMLElement>(
+    "#resource-history-chart",
+  );
+  if (quality && status && resources && workspace.runs.length)
+    disposeHistoryCharts = mountRunHistoryCharts({
+      quality,
+      status,
+      resources,
+      runs: workspace.runs,
+      selectedId: workspace.run?.id,
+      evaluationId: workspace.id,
+      resourceMetric,
+      onSelect: (runId) => void selectHistoryRun(runId),
+    });
+  document
+    .querySelector<HTMLSelectElement>("#resource-metric")
+    ?.addEventListener("change", (event) => {
+      resourceMetric = (event.currentTarget as HTMLSelectElement)
+        .value as ResourceMetric;
+      render();
+    });
+  document
+    .querySelector<HTMLSelectElement>("#history-run-picker")
+    ?.addEventListener("change", (event) => {
+      void selectHistoryRun((event.currentTarget as HTMLSelectElement).value);
+    });
+  document
+    .querySelectorAll<HTMLElement>("[data-history-run]")
+    .forEach(
+      (button) =>
+        (button.onclick = () =>
+          void selectHistoryRun(button.dataset.historyRun!)),
+    );
+  document
+    .querySelector<HTMLAnchorElement>("[data-result-run]")
+    ?.addEventListener("click", (event) => {
+      event.preventDefault();
+      void navigate(
+        workspace.id,
+        "results",
+        true,
+        (event.currentTarget as HTMLAnchorElement).dataset.resultRun!,
+      );
+    });
+  void loadCompleteHistory();
+  void loadComparisonBaseline();
+}
 function render() {
   if (disclosures.blocked()) return;
+  disposeHistoryCharts?.();
+  disposeHistoryCharts = null;
   if (!workspace.id) {
     renderHome();
     return;
@@ -581,6 +905,10 @@ function render() {
   const resultRows = run ? questionResults(run, selectedQuestion) : [];
   const m = run ? metrics(run, selectedQuestion) : null;
   const best = workspace.bestRuns[selectedQuestion];
+  const historyMarkup =
+    tab === "runs"
+      ? runHistoryMarkup(run)
+      : compactHistoryMarkup(run, resultQuestion, best);
   root.innerHTML = `${shellStart()}
  <main><div class="intro"><div><div class="jeval-title"><h1>${esc(workspace.suite.name)}</h1><button id="about-jeval" type="button" aria-haspopup="dialog" ${workspace.suite.description?.trim() ? "" : "hidden"}>About this jeval</button></div><p>${workspace.suite.questions!.length} question${workspace.suite.questions!.length === 1 ? "" : "s"} · ${workspace.suite.cases.length} cases<span id="save-state">${workspace.dirty ? " · Unsaved changes" : ""}</span></p></div><div class="actions"><button id="save" class="primary">Save changes</button><button id="run" class="primary" aria-busy="${isRunning(workspace.id!)}" ${workspace.archivedAt || isRunning(workspace.id!) ? "disabled" : ""}>${isRunning(workspace.id!) ? '<span class="run-spinner" aria-hidden="true"></span><span class="sr-only">Running evaluation</span>' : "Run evaluation"}</button></div></div>
  <div id="about-popover" popover="auto" role="dialog" aria-labelledby="about-title"><div class="section-title"><h2 id="about-title">About this jeval</h2><button id="close-about" type="button" aria-label="Close description" autofocus>Close</button></div><p id="jeval-description" class="jeval-description">${esc(workspace.suite.description)}</p></div><dialog id="about-dialog" aria-labelledby="about-mobile-title"><div class="section-title"><h2 id="about-mobile-title">About this jeval</h2><button id="close-about-mobile" type="button" aria-label="Close description" autofocus>Close</button></div><p id="mobile-description" class="jeval-description">${esc(workspace.suite.description)}</p></dialog><p id="notice" class="notice" role="status">${workspace.archivedAt ? "Archived · Restore to run again." : ""}</p>
@@ -591,8 +919,9 @@ function render() {
  ${c ? `<div class="case-editor"><label>Case name<input data-case="name" value="${esc(c.name)}"></label><div id="state-panel">${caseStateEditor(c.state)}</div>${q ? `<label>Expected answer${q.type === "score" ? `<input data-case="expected" type="number" min="0" max="${q.criteria.length - 1}" step="any" value="${esc(expectation?.value)}"><span class="hint">${q.criteria.map((level, i) => `${i}: ${esc(level)}`).join(" · ")}</span>` : `<select data-case="expected">${expectationOptions(q, expectation)}</select>`}</label>${q.type === "score" ? `<label>Tolerance <span class="hint">Optional · default 0.5 levels</span><input data-case="tolerance" type="number" min="0" max="${q.criteria.length - 1}" step="0.1" value="${esc(expectation?.tolerance)}" ${!expectation ? "disabled" : ""}></label>` : ""}<label>Why this answer?<textarea data-case="rationale" rows="2" ${!expectation ? "disabled" : ""}>${esc(expectation?.rationale)}</textarea></label>` : ""}<button id="remove" class="danger">Remove case</button></div>` : `<p class="hint">No cases yet. Add a case to enter state and an expected answer.</p>`}</div></section>
  <section class="results"><div class="results-panel"><div class="section-title"><h2>Run results</h2>${run ? `<a class="button" href="/api/runs/${run.id}/export" download>Export JSON</a>` : ""}</div>
  ${run ? `<label>Result question<select id="result-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === (run.suite.questions.find((x) => x.id === selectedQuestion)?.id ?? run.suite.questions[0]?.id) ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label><p class="hint">Correctness metrics apply to the selected question. Tokens, latency and cost cover the whole request.</p>` : ""}${!run ? `<div class="empty"><h3>Your first run starts here.</h3><p>${workspace.suite.cases.length ? "Review your cases and expected answers, then run the evaluation." : "Start with a question in Definition, then add examples in Cases."}</p><p>Noul judges yes/no; Choice selects an option; Score rates against ordered levels. Correctness comes from your answer key.</p></div>` : `<div class="run-caption"><strong>${esc(run.suite.name)}</strong><span>${new Date(run.createdAt).toLocaleString()} · ${runOutcomeMarkup(runOutcome(originalRun!))}</span></div>${runOutcome(originalRun!) === "partial" ? '<p class="run-outcome-note">Some answers failed. Valid answers are available below; this run cannot qualify as best.</p>' : runOutcome(originalRun!) === "failed" ? '<p class="run-outcome-note">No valid answers are available. Open a case trace to inspect the error.</p>' : ""}<dl class="summary"><div><dt>${resultQuestion?.type === "score" ? "Within tolerance" : "Correct"}</dt><dd>${m!.correct} / ${m!.total}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Pass rate" : "Accuracy"}</dt><dd>${m!.accuracy === null ? "Incomplete" : `${(m!.accuracy * 100).toFixed(0)}%`}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Mean absolute error ↓" : resultQuestion?.type === "choice" ? "Multiclass Brier ↓" : "Brier error ↓"}</dt><dd>${(resultQuestion?.type === "score" ? m!.meanAbsoluteError : m!.brier)?.toFixed(3) ?? "—"}</dd></div></dl><p class="run-meta">${m!.inputTokens} input / ${m!.outputTokens} output tokens · ${(m!.latencyMs / 1000).toFixed(2)}s summed request time · ${money(m!.cost)} estimated</p>${metricDetails(resultQuestion, m!)}<div class="table-wrap"><table><thead><tr>${resultHeaders(resultQuestion)}</tr></thead><tbody>${resultRows.map((row, i) => resultRow(row, i, resultQuestion)).join("")}</tbody></table></div><div id="trace"></div><details><summary>Saved question and cases</summary><pre>${esc(JSON.stringify(run.suite, null, 2))}</pre></details>`}
- </div><div class="history"><h2 id="history-title" tabindex="-1">Run history</h2><p class="hint">${resultQuestion?.type === "score" ? "Best is ranked by lower mean absolute error, then pass rate," : "Best is ranked by accuracy, then lower Brier error,"} on the selected run’s exact case set. Incomplete runs are excluded.</p>${workspace.runs.length ? workspace.runs.map((r) => `<button class="history-row ${r.id === run?.id ? "selected" : ""}" data-run="${r.id}"><span><strong>${esc(r.name)}</strong><small>${new Date(r.createdAt).toLocaleString()} · ${esc(r.model)} · ${runOutcomeMarkup(r.outcome)}</small></span><span>${r.id === best?.id ? '<b class="best">Best on these cases</b>' : ""} ${r.questionMetrics[selectedQuestion]?.accuracy == null ? "—" : `${(r.questionMetrics[selectedQuestion]?.accuracy! * 100).toFixed(0)}%`}</span></button>`).join("") : '<p class="hint">Saved runs will appear here.</p>'}${best && !workspace.runs.some((r) => r.id === best.id) ? `<button class="history-row" data-run="${best.id}"><span><strong>${esc(best.name)}</strong><small>${new Date(best.createdAt).toLocaleString()} · ${esc(best.model)}</small></span><span><b class="best">Best on these cases</b> ${(best.questionMetrics[selectedQuestion].accuracy! * 100).toFixed(0)}%</span></button>` : ""}${workspace.runCursor !== null ? `<button id="load-older-runs" type="button" aria-busy="${workspace.isLoadingHistory}" ${workspace.isLoadingHistory ? "disabled" : ""}>Load older runs</button>` : ""}</div></section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
+ </div>${historyMarkup}</section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
   bindNavigation();
+  mountHistorySurface();
   const aboutButton =
     document.querySelector<HTMLButtonElement>("#about-jeval")!;
   const aboutPopover = document.querySelector<HTMLElement>("#about-popover")!;
