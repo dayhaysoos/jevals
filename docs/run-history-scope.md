@@ -1,17 +1,17 @@
 # Run history analysis scope
 
-Status: proposed for approval  
+Status: approved and implemented
 Branch: `feature/run-history-comparison`  
 Research: [run-comparison-research.md](./run-comparison-research.md)
 
 ## Product decision
 
 Run comparison in Jevals should be a longitudinal analysis workflow, not a
-two-run picker. The Runs page should show the complete saved history as a set
+two-run picker. Results should show the complete saved history as a set
 of aligned trends, let the user select any run, and explain that run relative
 to the previous comparable run.
 
-The page must never create a combined quality score across questions. Each
+The Results page must never create a combined quality score across questions. Each
 Noul, Choice, or Score question keeps its own metric lane and its own best
 marker. Run-level resources remain separate from question-level quality.
 
@@ -29,7 +29,7 @@ The initial view should make the first two answers visible without selecting
 or configuring anything. Selecting a point should reveal the remaining
 answers without navigating away.
 
-## Recommended Runs page
+## Results-page history design
 
 ### 1. History overview
 
@@ -128,7 +128,7 @@ after selecting a run by loading the selected and baseline trace-free
 ### History loading
 
 - Reuse `/api/evaluations/:id/runs` and its bounded cursor pagination.
-- The Runs page should automatically continue fetching lightweight summary
+- Results should automatically continue fetching lightweight summary
   pages until history is complete, without fetching raw request or response
   traces.
 - Preserve cancellation and navigation ownership so late pages cannot enter a
@@ -136,8 +136,8 @@ after selecting a run by loading the selected and baseline trace-free
 - Show the first chart as soon as the initial page arrives, then extend it as
   older pages load. Announce loading and completion through the existing
   status pattern.
-- Results may keep its compact 20-run history list; automatic full-history
-  loading belongs to Runs only.
+- Results progressively renders the initial compact page, then automatically
+  loads the remaining trace-free summary pages for the complete history view.
 
 ### Comparison logic
 
@@ -158,7 +158,7 @@ the graph, inspector, API, and current best labels cannot disagree.
 
 1. **History contracts and projection** — extend `RunSummary`, version and
    backfill the derived summary projection, and cover historical snapshots.
-2. **Full summary loading** — add Runs-only paginated loading state with
+2. **Full summary loading** — add Results-page paginated loading state with
    navigation cancellation and progressive rendering.
 3. **Pure run comparison** — implement compatible-baseline selection,
    definition diffs, metric deltas, and case transitions with unit tests for
@@ -208,11 +208,11 @@ before visual implementation begins.
 - Arbitrary two-run selection as the primary workflow.
 - Statistical significance, confidence intervals, or repeated-trial variance.
 - User-authored composite metrics.
-- Editing definitions or cases from the Runs page.
+- Editing definitions or cases from the history analysis surface.
 - 3D, WebGL, or animated chart treatments.
 
-## Approval checkpoint
+## Approved baseline
 
-Before implementation, confirm the page structure and the proposed default
-baseline: **the nearest earlier run on the same exact dataset**. No production
-code should be changed until this scope is approved.
+The selected run is compared with **the nearest earlier run on the same exact
+dataset**. Run history and selected-run details are consolidated in Results;
+the former standalone Runs route redirects there.

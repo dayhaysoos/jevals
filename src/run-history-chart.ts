@@ -185,6 +185,7 @@ export interface RunHistoryChartOptions {
   selectedId?: string;
   evaluationId: string;
   questionId?: string;
+  showBest: boolean;
   resourceMetric: ResourceMetric;
   onSelect: (
     runId: string,
@@ -274,7 +275,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
             title: "label",
           }),
           Plot.dot(
-            data.rows.filter((row) => row.best),
+            data.rows.filter((row) => options.showBest && row.best),
             {
               x: "index",
               y: "value",

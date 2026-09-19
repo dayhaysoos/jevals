@@ -1,6 +1,6 @@
 # Run-history visual patterns: aggregate trends and case-level evidence
 
-Research date: 2026-09-19  
+Research date: 2026-09-19
 Scope: primary sources only (official documentation, first-party product pages,
 or first-party source code).
 

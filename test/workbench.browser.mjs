@@ -1646,6 +1646,18 @@ try {
     await p.locator("#history-load-status").innerText(),
     /Could not load complete history/,
   );
+  assert.equal(
+    await p
+      .locator('#question-overview-chart title:text-matches("^Best observed")')
+      .count(),
+    0,
+    "incomplete history never claims a best observed run",
+  );
+  assert.match(
+    await p.locator("#run-inspector").innerText(),
+    /Complete history is unavailable[\s\S]*Question metrics/,
+    "history errors preserve selected-run native metrics",
+  );
   await p.locator("#retry-history").click();
   await p.waitForFunction(
     () =>
@@ -1654,6 +1666,12 @@ try {
   );
   await p.unroute(historyPageMatcher);
   assert.equal(await p.locator("#question-overview-chart svg").count(), 1);
+  assert.ok(
+    await p
+      .locator('#question-overview-chart title:text-matches("^Best observed")')
+      .count(),
+    "best observed markers appear after complete history loads",
+  );
   assert.ok(
     (await p.locator("#question-overview-chart a[data-history-run]").count()) >
       0,

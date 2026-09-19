@@ -942,12 +942,19 @@ footer {
   margin-top: 10px;
 }
 .case-diagnosis {
+  position: relative;
+  z-index: 1;
   overflow: clip;
   margin: 22px 0 34px;
   padding: 22px 0 20px;
   border-top: 2px solid #171717;
   border-bottom: 1px solid var(--line);
+  background: #fff;
   transform-origin: top center;
+}
+.history-after-diagnosis {
+  position: relative;
+  z-index: 0;
 }
 .case-diagnosis-empty h3,
 .case-diagnosis-heading h3,

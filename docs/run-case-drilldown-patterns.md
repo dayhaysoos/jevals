@@ -1,6 +1,6 @@
 # Run-history case drill-down patterns
 
-Research date: 2026-09-19  
+Research date: 2026-09-19
 Scope: primary sources only (official product documentation, design systems, and
 W3C accessibility guidance).
 

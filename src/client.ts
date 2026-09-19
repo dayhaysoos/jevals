@@ -209,15 +209,15 @@ function comparisonInspectorMarkup(run: RunView | null) {
   const summary = workspace.runs.find((item) => item.id === run.id);
   const base = `<div class="inspector-heading"><div><h2>Selected run</h2><p>${new Date(run.createdAt).toLocaleString()} · ${esc(run.suite.model)} · ${runOutcomeMarkup(runOutcome(run))}</p></div><a class="button" href="#selected-run-results">View run details</a></div><dl class="run-facts"><div><dt>Case set</dt><dd>${summary ? `Cohort ${esc(summary.datasetKey.slice(0, 8))}` : "Saved dataset"}</dd></div><div><dt>Input tokens</dt><dd>${metrics(run).inputTokens.toLocaleString()}</dd></div><div><dt>Output tokens</dt><dd>${metrics(run).outputTokens.toLocaleString()}</dd></div><div><dt>Latency</dt><dd>${(metrics(run).latencyMs / 1000).toFixed(2)}s</dd></div><div><dt>Estimated cost</dt><dd>${money(metrics(run).cost)}</dd></div></dl>`;
   if (historyLoadError)
-    return `${base}<div class="comparison-state error"><strong>Complete history is unavailable</strong><span>Retry history loading before Jevals chooses a comparison baseline.</span></div>`;
+    return `${base}<div class="comparison-state error"><strong>Complete history is unavailable</strong><span>Retry history loading before Jevals chooses a comparison baseline.</span></div>${selectedMetricsMarkup(run)}`;
   if (
     comparisonBaselineState === "loading" ||
     workspace.runCursor !== null ||
     historyLoadingFor === workspace.id
   )
-    return `${base}<div class="comparison-state" role="status"><strong>Finding the previous comparable run…</strong><span>Definitions and case results remain trace-free while this loads.</span></div>`;
+    return `${base}<div class="comparison-state" role="status"><strong>Finding the previous comparable run…</strong><span>Definitions and case results remain trace-free while this loads.</span></div>${selectedMetricsMarkup(run)}`;
   if (comparisonBaselineState === "error")
-    return `${base}<div class="comparison-state error"><strong>Could not load the comparison baseline.</strong><span>${esc(comparisonBaselineError)}</span></div>`;
+    return `${base}<div class="comparison-state error"><strong>Could not load the comparison baseline.</strong><span>${esc(comparisonBaselineError)}</span></div>${selectedMetricsMarkup(run)}`;
   if (comparisonBaselineState === "none" || !comparisonBaseline)
     return `${base}<div class="comparison-state"><strong>First run on this exact case set</strong><span>There is no earlier comparable run, so Jevals is not showing deltas.</span></div>${selectedMetricsMarkup(run)}`;
   const comparison = compareRuns(comparisonBaseline, run);
@@ -489,7 +489,7 @@ function noulQualityGridMarkup(run: RunView) {
     .join("");
   return `<div class="quality-legend" aria-label="Case quality legend"><span><i class="quality-swatch strong"></i>Comfortable match</span><span><i class="quality-swatch near"></i>Near threshold</span><span><i class="quality-swatch miss"></i>Does not match</span><span><i class="quality-swatch unavailable"></i>Unavailable</span></div><div class="noul-grid-scroll" tabindex="0" aria-label="Noul case quality by comparable saved run"><table class="noul-quality-grid"><thead><tr><th scope="col" class="quality-case-heading">Case</th>${headers}</tr></thead><tbody>${rows}</tbody></table></div><p class="quality-note">Percentages show probability assigned to the authored expected answer. Mean Brier is the average squared probability error; lower is better. Colors use each run’s saved threshold.</p>`;
 }
-function historyTableMarkup() {
+function historyTableMarkup(showBest: boolean) {
   const runs = orderedHistory();
   const questions = new Map<
     string,
@@ -500,7 +500,7 @@ function historyTableMarkup() {
       questions.set(`${question.id}:${question.type}`, question);
   const columns = [...questions.entries()];
   const best = new Map<string, string[]>();
-  for (const [, question] of columns)
+  for (const [, question] of showBest ? columns : [])
     for (const datasetKey of new Set(runs.map((run) => run.datasetKey))) {
       const winner = rankRuns(
         runs
@@ -523,7 +523,7 @@ function historyTableMarkup() {
       if (winner)
         best.set(winner.id, [...(best.get(winner.id) ?? []), question.name]);
     }
-  return `<details class="history-data"><summary>Select a run or view exact values and changes</summary><div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Case set</th><th>Changes</th><th>Best observed</th>${columns.map(([, question]) => `<th>${esc(question.name)}<small>${question.type} · ${question.type === "score" ? "Pass rate" : "Accuracy"}</small></th>`).join("")}<th>Cost</th><th>Tokens</th><th>Latency</th></tr></thead><tbody>${runs.map((run, index) => `<tr class="${run.id === workspace.run?.id ? "selected-run-row" : ""}"><th scope="row"><button class="table-run-link" data-history-run="${esc(run.id)}">#${index + 1}<small>${new Date(run.createdAt).toLocaleString()}</small></button></th><td>${runOutcomeMarkup(run.outcome)}</td><td>${esc(run.datasetKey.slice(0, 8))}</td><td>${index === 0 ? "Initial run" : esc(runHistoryChanges(runs[index - 1], run).labels.join(" · ") || "None")}</td><td>${esc(best.get(run.id)?.join(" · ") ?? "—")}</td>${columns.map(([, question]) => `<td>${run.questions.some((candidate) => candidate.id === question.id && candidate.type === question.type) ? percent(run.questionMetrics[question.id]?.accuracy ?? null) : "—"}</td>`).join("")}<td>${money(run.metrics.cost)}</td><td>${(run.metrics.inputTokens + run.metrics.outputTokens).toLocaleString()}</td><td>${(run.metrics.latencyMs / 1000).toFixed(2)}s</td></tr>`).join("")}</tbody></table></div></details>`;
+  return `<details class="history-data"><summary>Select a run or view exact values and changes</summary><div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Case set</th><th>Changes</th><th>Best observed</th>${columns.map(([, question]) => `<th>${esc(question.name)}<small>${question.type} · ${question.type === "score" ? "Pass rate" : "Accuracy"}</small></th>`).join("")}<th>Cost</th><th>Tokens</th><th>Latency</th></tr></thead><tbody>${runs.map((run, index) => `<tr class="${run.id === workspace.run?.id ? "selected-run-row" : ""}"><th scope="row"><button class="table-run-link" data-history-run="${esc(run.id)}">#${index + 1}<small>${new Date(run.createdAt).toLocaleString()}</small></button></th><td>${runOutcomeMarkup(run.outcome)}</td><td>${esc(run.datasetKey.slice(0, 8))}</td><td>${index === 0 ? "Initial run" : esc(runHistoryChanges(runs[index - 1], run).labels.join(" · ") || "None")}</td><td>${showBest ? esc(best.get(run.id)?.join(" · ") ?? "—") : "Pending complete history"}</td>${columns.map(([, question]) => `<td>${run.questions.some((candidate) => candidate.id === question.id && candidate.type === question.type) ? percent(run.questionMetrics[question.id]?.accuracy ?? null) : "—"}</td>`).join("")}<td>${money(run.metrics.cost)}</td><td>${(run.metrics.inputTokens + run.metrics.outputTokens).toLocaleString()}</td><td>${(run.metrics.latencyMs / 1000).toFixed(2)}s</td></tr>`).join("")}</tbody></table></div></details>`;
 }
 function runHistoryMarkup(run: RunView | null) {
   const runs = orderedHistory();
@@ -549,12 +549,13 @@ function runHistoryMarkup(run: RunView | null) {
     run && historyQuestionCount > 1
       ? '<section class="question-overview" aria-labelledby="question-overview-heading"><div class="quality-heading"><h3 id="question-overview-heading">All question trends</h3><p>Each lane keeps its primitive’s native primary metric. Jevals does not combine unlike questions into an overall score.</p></div><div class="history-chart-scroll" tabindex="0" aria-label="All question quality trends across saved runs. Use the run history table below for exact values."><div id="question-overview-chart" class="history-chart"></div></div></section>'
       : "";
+  const showBest = workspace.runCursor === null && !historyLoadError;
   const historyState = historyLoadError
     ? ` · Could not load complete history <button type="button" id="retry-history">Retry</button>`
     : loading
       ? " · Loading complete history…"
       : " · Complete history loaded";
-  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${historyState}</p></div></div>${overview}<div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${historyLoadError ? `Could not load complete history. ${esc(historyLoadError)}` : loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Selected question case quality" : "Selected question trend"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Inspect this question in detail using its native metric."}</p></div>${quality}<div class="history-after-diagnosis"><div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
+  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${historyState}</p></div></div>${overview}<div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${historyLoadError ? `Could not load complete history. ${esc(historyLoadError)}` : loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Selected question case quality" : "Selected question trend"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Inspect this question in detail using its native metric."}</p></div>${quality}<div class="history-after-diagnosis"><div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup(showBest)}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
 }
 function updateSaveState() {
   const archiveButton = document.querySelector<HTMLButtonElement>(
@@ -1078,14 +1079,20 @@ function renderDiagnosisChange(shouldAnimate: boolean) {
       },
       { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
     ),
-    animate(
-      followingContent,
-      {
-        transform: [`translateY(${contentOffset}px)`, "translateY(0px)"],
-      },
-      { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
-    ),
   ];
+  // Moving the following stack through a tall diagnosis causes visible overlap
+  // on narrow screens. Keep the diagnosis motion, but let mobile layout settle.
+  if (!matchMedia("(max-width: 760px)").matches)
+    animations.push(
+      animate(
+        followingContent,
+        {
+          opacity: [0, 1],
+          transform: [`translateY(${contentOffset}px)`, "translateY(0px)"],
+        },
+        { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
+      ),
+    );
   diagnosisAnimations = animations;
   void Promise.allSettled(
     animations.map((animation) => animation.finished),
@@ -1306,6 +1313,7 @@ function mountHistorySurface() {
       selectedId: workspace.run?.id,
       evaluationId: workspace.id,
       questionId: question?.id,
+      showBest: workspace.runCursor === null && !historyLoadError,
       resourceMetric,
       onSelect: (runId, source, ariaLabel) =>
         void selectHistoryRun(
