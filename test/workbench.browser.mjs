@@ -1651,6 +1651,45 @@ try {
   );
   assert.ok(await p.locator(".noul-quality-grid .quality-cell.near").count());
   assert.ok(await p.locator(".noul-quality-grid .quality-cell.miss").count());
+  assert.match(
+    await p.locator("#case-diagnosis").innerText(),
+    /Select a percentage in the grid/,
+  );
+  await p
+    .locator(".noul-grid-scroll")
+    .evaluate((element) => (element.scrollLeft = 120));
+  const beforeDiagnosisScroll = await p
+    .locator(".noul-grid-scroll")
+    .evaluate((element) => element.scrollLeft);
+  await p
+    .locator(".noul-quality-grid .quality-cell.miss button")
+    .first()
+    .click();
+  await p.waitForURL(`**/runs?run=${historyIds[2]}`);
+  await p.waitForSelector("#case-diagnosis .diagnosis-state.miss");
+  assert.equal(
+    await p
+      .locator(".quality-cell.inspecting button")
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.match(
+    await p.locator("#case-diagnosis").innerText(),
+    /Expected Yes[\s\S]*20% to Yes and 80% to No[\s\S]*produced No[\s\S]*0\.640/,
+  );
+  assert.ok(
+    (await p
+      .locator(".noul-grid-scroll")
+      .evaluate((element) => element.scrollLeft)) >= beforeDiagnosisScroll,
+    "selecting a case preserves the matrix scroll position",
+  );
+  assert.match(
+    await p
+      .locator('#case-diagnosis a:has-text("View request trace")')
+      .getAttribute("href"),
+    new RegExp(`results\\?run=${historyIds[2]}&trace=`),
+  );
+  assert.equal(await p.locator("[data-quality-nav-run]").count(), 2);
   assert.equal(await p.locator("#status-history-chart svg").count(), 1);
   assert.equal(await p.locator("#resource-history-chart svg").count(), 1);
   assert.equal(traceFetches, 0, "Noul history stays trace-free");
@@ -1667,6 +1706,10 @@ try {
   await p.setViewportSize({ width: 390, height: 844 });
   await p.locator("#history-run-picker").selectOption(historyIds[0]);
   await p.waitForURL(`**/runs?run=${historyIds[0]}`);
+  await p
+    .locator('.quality-cell.strong [data-quality-run="history-00"]')
+    .click();
+  await p.waitForSelector("#case-diagnosis .diagnosis-state.strong");
   await p.screenshot({
     path: join(historyVisualDir, "history-mobile.png"),
     fullPage: true,
@@ -1676,24 +1719,21 @@ try {
     true,
   );
   await p.setViewportSize({ width: 1440, height: 950 });
-  await p.locator(".history-data summary").click();
-  await p
-    .locator(`.history-data [data-history-run="${historyIds[0]}"]`)
-    .click();
-  await p.waitForURL(`**/runs?run=${historyIds[0]}`);
-  await p.getByRole("link", { name: "Open full results" }).click();
-  await p.waitForURL(`**/results?run=${historyIds[0]}`);
+  await p.getByRole("link", { name: "View request trace" }).click();
+  await p.waitForURL(new RegExp(`/results\\?run=${historyIds[0]}&trace=`));
+  await p.waitForSelector("#trace pre");
+  assert.match(await p.locator("#trace pre").innerText(), /lazy-request-0/);
+  assert.equal(
+    traceFetches,
+    1,
+    "the diagnosis trace action loads one raw trace",
+  );
   await p.locator("#result-question").selectOption("department");
   assert.equal(await p.locator(".choice-distribution").count(), 1);
   assert.match(
     await p.locator(".results-panel tbody").last().innerText(),
     /returns/,
   );
-  assert.equal(traceFetches, 0, "selecting an older run does not load traces");
-  await p.locator("[data-trace]").click();
-  await p.waitForSelector("#trace pre");
-  assert.match(await p.locator("#trace pre").innerText(), /lazy-request-0/);
-  assert.equal(traceFetches, 1);
   await p.getByRole("link", { name: "Runs", exact: true }).click();
   await p.waitForFunction(
     () => document.querySelector(".workspace")?.dataset.page === "runs",

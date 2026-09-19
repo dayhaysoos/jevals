@@ -99,6 +99,13 @@ let noulQualityKey = "";
 let noulQualityState: "idle" | "loading" | "ready" | "error" = "idle";
 let noulQualityError = "";
 let noulQualityRequest = 0;
+let selectedNoulCell: {
+  key: string;
+  runId: string;
+  caseId: string;
+} | null = null;
+let noulGridScrollLeft = 0;
+let requestedTraceCase: string | null = null;
 const pendingRuns = new Set<string>();
 function isRunning(id: string) {
   return (
@@ -259,6 +266,125 @@ function currentNoulQualityKey(run: RunView, questionId: string) {
   );
   return `${workspace.id}:${questionId}:${summary.datasetKey}:${latest}`;
 }
+function noulIssueCells(run: RunView) {
+  const question = historyQuestion(run);
+  if (!noulQuality || question?.type !== "noul") return [];
+  return noulQuality.runs.flatMap((qualityRun) =>
+    qualityRun.cases.flatMap((cell) => {
+      const state = noulCellState(cell, qualityRun.threshold);
+      return state === "near" || state === "miss"
+        ? [{ run: qualityRun, cell, state }]
+        : [];
+    }),
+  );
+}
+function caseStateMarkup(run: RunView, state: string) {
+  try {
+    const parsed = JSON.parse(state) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Object.values(parsed).every((value) => typeof value === "string")
+    ) {
+      const labels = new Map(
+        (run.suite.stateSchema ?? []).map((field) => [field.key, field.label]),
+      );
+      return `<dl class="case-diagnosis-state">${Object.entries(parsed)
+        .map(
+          ([key, value]) =>
+            `<div><dt>${esc(labels.get(key) ?? key)}</dt><dd>${esc(value)}</dd></div>`,
+        )
+        .join("")}</dl>`;
+    }
+  } catch {
+    // Plain-text case state is valid and is rendered below.
+  }
+  return `<p class="case-state-text">${esc(state)}</p>`;
+}
+function noulCaseInspectorMarkup(run: RunView) {
+  const question = historyQuestion(run);
+  const key =
+    question?.type === "noul" ? currentNoulQualityKey(run, question.id) : "";
+  const selection = selectedNoulCell?.key === key ? selectedNoulCell : null;
+  const base = `<section id="case-diagnosis" class="case-diagnosis" aria-labelledby="case-diagnosis-title">`;
+  if (!selection)
+    return `${base}<div class="case-diagnosis-empty"><h3 id="case-diagnosis-title">Case diagnosis</h3><p>Select a percentage in the grid to explain that case result, its threshold decision, and its Brier contribution.</p></div></section>`;
+  const qualityRun = noulQuality?.runs.find(
+    (item) => item.runId === selection.runId,
+  );
+  const cell = qualityRun?.cases.find(
+    (item) => item.caseId === selection.caseId,
+  );
+  const result = run.results.find((item) => item.case.id === selection.caseId);
+  if (!qualityRun || !cell || !result || question?.type !== "noul")
+    return `${base}<div class="case-diagnosis-empty"><h3 id="case-diagnosis-title">Case diagnosis</h3><p>This saved case result is unavailable.</p></div></section>`;
+  const order = new Map(
+    orderedHistory().map((item, index) => [item.id, index + 1]),
+  );
+  const runNumber = order.get(qualityRun.runId) ?? qualityRun.sequence;
+  const state = noulCellState(cell, qualityRun.threshold);
+  const stateLabel =
+    state === "strong"
+      ? "Comfortable match"
+      : state === "near"
+        ? "Near threshold"
+        : state === "miss"
+          ? "Miss"
+          : "Unavailable";
+  const yes = cell.probability;
+  const no = yes === null ? null : 1 - yes;
+  const predicted = yes === null ? null : yes >= qualityRun.threshold;
+  const expectedLabel = cell.expected ? "Yes" : "No";
+  const predictedLabel =
+    predicted === null ? "Unavailable" : predicted ? "Yes" : "No";
+  const threshold = `${Math.round(qualityRun.threshold * 100)}% Yes threshold`;
+  const explanation =
+    yes === null
+      ? cell.error || "This run did not return a usable probability."
+      : `Expected ${expectedLabel}. The model gave ${Math.round(yes * 100)}% to Yes and ${Math.round(no! * 100)}% to No. At this run’s ${threshold}, that produced ${predictedLabel}${cell.correct ? ", matching the authored expectation." : ", which missed the authored expectation."}`;
+  const expected = result.case.expectations[question.id];
+  const issues = noulIssueCells(run);
+  const issueIndex = issues.findIndex(
+    (item) =>
+      item.run.runId === selection.runId &&
+      item.cell.caseId === selection.caseId,
+  );
+  const previousIssue =
+    issueIndex >= 0 && issues.length > 1
+      ? issues[(issueIndex - 1 + issues.length) % issues.length]
+      : null;
+  const nextIssue =
+    issueIndex < 0
+      ? (issues[0] ?? null)
+      : issues.length > 1
+        ? issues[(issueIndex + 1) % issues.length]
+        : null;
+  const selectedRunIndex = noulQuality!.runs.findIndex(
+    (item) => item.runId === qualityRun.runId,
+  );
+  const previousRun =
+    selectedRunIndex > 0 ? noulQuality!.runs[selectedRunIndex - 1] : null;
+  const previousCell = previousRun?.cases.find(
+    (item) => item.caseId === cell.caseId,
+  );
+  const previousState =
+    previousRun && previousCell
+      ? noulCellState(previousCell, previousRun.threshold)
+      : null;
+  const comparison = previousCell
+    ? `<p class="case-diagnosis-previous"><strong>Previous comparable run #${order.get(previousRun!.runId) ?? previousRun!.sequence}:</strong> ${previousCell.expectedSupport === null ? "unavailable" : `${Math.round(previousCell.expectedSupport * 100)}% expected-answer support`} · ${previousState === "strong" ? "comfortable match" : previousState === "near" ? "near threshold" : previousState === "miss" ? "miss" : "unavailable"}${previousCell.expectedSupport !== null && cell.expectedSupport !== null ? ` · ${signed(cell.expectedSupport - previousCell.expectedSupport, 100, " pts")}` : ""}</p>`
+    : '<p class="case-diagnosis-previous"><strong>First comparable result for this case.</strong></p>';
+  const formula =
+    cell.expectedSupport === null || cell.brier === null
+      ? "Unavailable"
+      : `(1 − ${cell.expectedSupport.toFixed(2)})² = ${cell.brier.toFixed(3)}`;
+  const issueButton = (label: string, issue: (typeof issues)[number] | null) =>
+    issue
+      ? `<button type="button" data-quality-nav-run="${esc(issue.run.runId)}" data-quality-nav-case="${esc(issue.cell.caseId)}">${label}</button>`
+      : "";
+  return `${base}<p class="sr-only" role="status">Case diagnosis updated: ${esc(cell.caseName)}, run #${runNumber}, ${stateLabel}. ${esc(explanation)}</p><div class="case-diagnosis-heading"><div><div class="case-diagnosis-title-line"><h3 id="case-diagnosis-title">${esc(cell.caseName)}</h3><span class="diagnosis-state ${state}">${stateLabel}</span></div><p>Run #${runNumber} · ${new Date(qualityRun.createdAt).toLocaleString()} · Noul</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}&trace=${encodeURIComponent(cell.caseId)}">View request trace</a></div><p class="diagnosis-explanation">${esc(explanation)}</p><div class="diagnosis-measures"><div><span>Expected answer</span><strong>${expectedLabel}</strong><small>${esc(expected?.rationale || "No authored rationale")}</small></div><div><span>Model judgment</span><strong>${yes === null ? "Unavailable" : `Yes ${Math.round(yes * 100)}% · No ${Math.round(no! * 100)}%`}</strong><small>Decision ${predictedLabel} at the saved threshold</small></div><div><span>Brier contribution ↓</span><strong>${cell.brier?.toFixed(3) ?? "—"}</strong><small>${esc(formula)}</small></div></div>${comparison}<div class="diagnosis-detail-grid"><div><h4>Case input</h4>${caseStateMarkup(run, result.case.state)}</div><details><summary>Saved question and run context</summary><dl><div><dt>Model</dt><dd>${esc(run.suite.model)}</dd></div><div><dt>Threshold</dt><dd>${Math.round(qualityRun.threshold * 100)}% Yes probability</dd></div><div><dt>Instructions</dt><dd>${esc(question.instructions)}</dd></div><div><dt>Yes criteria</dt><dd>${esc(question.yes)}</dd></div><div><dt>No criteria</dt><dd>${esc(question.no)}</dd></div></dl></details></div><div class="case-diagnosis-actions">${issueButton("Previous issue", previousIssue)}${issueButton("Next issue", nextIssue)}<a href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}">Open full results</a></div></section>`;
+}
 function noulQualityGridMarkup(run: RunView) {
   const question = historyQuestion(run);
   const key =
@@ -314,7 +440,11 @@ function noulQualityGridMarkup(run: RunView) {
             `Brier error ${cell.brier?.toFixed(3) ?? "unavailable"}`,
             stateLabel,
           ].join(" · ");
-          return `<td class="quality-cell ${state} ${item.runId === run.id ? "selected" : ""}"><button type="button" data-history-run="${esc(item.runId)}" aria-label="${esc(`${reference.caseName}, run #${order.get(item.runId) ?? item.sequence}: ${details}`)}" title="${esc(details)}"><strong>${support}</strong>${state === "strong" ? "" : `<small>${state === "near" ? "Near" : state === "miss" ? "Miss" : "Unavailable"}</small>`}</button></td>`;
+          const selected =
+            selectedNoulCell?.key === key &&
+            selectedNoulCell.runId === item.runId &&
+            selectedNoulCell.caseId === reference.caseId;
+          return `<td class="quality-cell ${state} ${item.runId === run.id ? "selected" : ""} ${selected ? "inspecting" : ""}"><button type="button" data-quality-run="${esc(item.runId)}" data-quality-case="${esc(reference.caseId)}" aria-pressed="${selected}" aria-label="${esc(`${reference.caseName}, run #${order.get(item.runId) ?? item.sequence}: ${details}. ${selected ? "Selected for case diagnosis." : "Select for case diagnosis."}`)}" title="${esc(details)}"><strong>${support}</strong>${state === "strong" ? "" : `<small>${state === "near" ? "Near" : state === "miss" ? "Miss" : "Unavailable"}</small>`}</button></td>`;
         })
         .join("");
       return `<tr><th scope="row"><strong>${esc(reference.caseName)}</strong><small>Expected ${reference.expected ? "Yes" : "No"}</small></th>${cells}</tr>`;
@@ -358,7 +488,7 @@ function runHistoryMarkup(run: RunView | null) {
     : "";
   const quality =
     run && question?.type === "noul"
-      ? noulQualityGridMarkup(run)
+      ? `${noulQualityGridMarkup(run)}${noulCaseInspectorMarkup(run)}`
       : '<div class="history-chart-scroll" tabindex="0" aria-label="Question quality trend. Use the run history table below for a text equivalent."><div id="quality-history-chart" class="history-chart"></div></div>';
   return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${loading ? " · Loading complete history…" : " · Complete history loaded"}</p></div></div><div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Case quality" : "Question quality"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Each question keeps its native metric; Jevals never combines unlike primitives into an overall score."}</p></div>${quality}<div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></section>`;
 }
@@ -566,6 +696,7 @@ async function navigate(
   nextTab = "results",
   push = true,
   runId: string | null = null,
+  traceCase: string | null = null,
 ) {
   try {
     if (!["results", "cases", "definition", "runs"].includes(nextTab))
@@ -588,6 +719,11 @@ async function navigate(
     evaluations = list!.evaluations;
     configured = list!.configured;
     active = runId;
+    requestedTraceCase = nextTab === "results" ? traceCase : null;
+    if (previousEvaluation !== id) {
+      selectedNoulCell = null;
+      noulGridScrollLeft = 0;
+    }
     historyLoadVersion++;
     historyLoadingFor = null;
     if (
@@ -603,7 +739,7 @@ async function navigate(
         {},
         "",
         id
-          ? `/evaluations/${id}/${nextTab}${runId && ["results", "runs"].includes(nextTab) ? `?run=${encodeURIComponent(runId)}` : ""}`
+          ? `/evaluations/${id}/${nextTab}${runId && ["results", "runs"].includes(nextTab) ? `?run=${encodeURIComponent(runId)}${traceCase && nextTab === "results" ? `&trace=${encodeURIComponent(traceCase)}` : ""}` : ""}`
           : "/",
       );
     render();
@@ -836,11 +972,22 @@ function compactHistoryMarkup(
 ) {
   return `<div class="history"><h2 id="history-title" tabindex="-1">Run history</h2><p class="hint">${resultQuestion?.type === "score" ? "Best is ranked by lower mean absolute error, then pass rate," : "Best is ranked by accuracy, then lower Brier error,"} on the selected run’s exact case set. Incomplete runs are excluded.</p>${workspace.runs.length ? workspace.runs.map((r) => `<button class="history-row ${r.id === run?.id ? "selected" : ""}" data-run="${r.id}"><span><strong>${esc(r.name)}</strong><small>${new Date(r.createdAt).toLocaleString()} · ${esc(r.model)} · ${runOutcomeMarkup(r.outcome)}</small></span><span>${r.id === best?.id ? '<b class="best">Best on these cases</b>' : ""} ${r.questionMetrics[selectedQuestion]?.accuracy == null ? "—" : `${(r.questionMetrics[selectedQuestion]?.accuracy! * 100).toFixed(0)}%`}</span></button>`).join("") : '<p class="hint">Saved runs will appear here.</p>'}${best && !workspace.runs.some((r) => r.id === best.id) ? `<button class="history-row" data-run="${best.id}"><span><strong>${esc(best.name)}</strong><small>${new Date(best.createdAt).toLocaleString()} · ${esc(best.model)}</small></span><span><b class="best">Best on these cases</b> ${(best.questionMetrics[selectedQuestion].accuracy! * 100).toFixed(0)}%</span></button>` : ""}${workspace.runCursor !== null ? `<button id="load-older-runs" type="button" aria-busy="${workspace.isLoadingHistory}" ${workspace.isLoadingHistory ? "disabled" : ""}>Load older runs</button>` : ""}</div>`;
 }
-async function selectHistoryRun(runId: string) {
+async function selectHistoryRun(
+  runId: string,
+  cell: { key: string; runId: string; caseId: string } | null = null,
+) {
   const id = workspace.id;
+  const previousDataset = workspace.runs.find(
+    (item) => item.id === workspace.run?.id,
+  )?.datasetKey;
+  selectedNoulCell = cell;
   resetComparison();
   try {
     if (!(await workspace.selectRun(runId))) return;
+    const nextDataset = workspace.runs.find(
+      (item) => item.id === workspace.run?.id,
+    )?.datasetKey;
+    if (previousDataset !== nextDataset) noulGridScrollLeft = 0;
     active = runId;
     tab = "runs";
     history.pushState(
@@ -852,6 +999,25 @@ async function selectHistoryRun(runId: string) {
   } catch (error) {
     if (workspace.id === id) notify((error as Error).message, true);
   }
+}
+async function selectNoulCase(runId: string, caseId: string) {
+  const run = workspace.run;
+  const question = historyQuestion(run);
+  if (!run || question?.type !== "noul") return;
+  const cell = {
+    key: currentNoulQualityKey(run, question.id),
+    runId,
+    caseId,
+  };
+  noulGridScrollLeft =
+    document.querySelector<HTMLElement>(".noul-grid-scroll")?.scrollLeft ??
+    noulGridScrollLeft;
+  if (run.id === runId) {
+    selectedNoulCell = cell;
+    render();
+    return;
+  }
+  await selectHistoryRun(runId, cell);
 }
 async function loadCompleteHistory() {
   const id = workspace.id;
@@ -1002,6 +1168,8 @@ function mountHistorySurface() {
     .querySelector<HTMLSelectElement>("#history-question")
     ?.addEventListener("change", (event) => {
       selectedQuestion = (event.currentTarget as HTMLSelectElement).value;
+      selectedNoulCell = null;
+      noulGridScrollLeft = 0;
       render();
     });
   document
@@ -1016,6 +1184,40 @@ function mountHistorySurface() {
         (button.onclick = () =>
           void selectHistoryRun(button.dataset.historyRun!)),
     );
+  document
+    .querySelectorAll<HTMLButtonElement>(
+      "[data-quality-run][data-quality-case]",
+    )
+    .forEach(
+      (button) =>
+        (button.onclick = () =>
+          void selectNoulCase(
+            button.dataset.qualityRun!,
+            button.dataset.qualityCase!,
+          )),
+    );
+  document
+    .querySelectorAll<HTMLButtonElement>(
+      "[data-quality-nav-run][data-quality-nav-case]",
+    )
+    .forEach(
+      (button) =>
+        (button.onclick = () =>
+          void selectNoulCase(
+            button.dataset.qualityNavRun!,
+            button.dataset.qualityNavCase!,
+          )),
+    );
+  const qualityScroll =
+    document.querySelector<HTMLElement>(".noul-grid-scroll");
+  if (qualityScroll) qualityScroll.scrollLeft = noulGridScrollLeft;
+  if (selectedNoulCell) {
+    const target = document.querySelector<HTMLButtonElement>(
+      `[data-quality-run="${CSS.escape(selectedNoulCell.runId)}"][data-quality-case="${CSS.escape(selectedNoulCell.caseId)}"]`,
+    );
+    if (target && document.activeElement === document.body)
+      target.focus({ preventScroll: true });
+  }
   document
     .querySelector<HTMLAnchorElement>("[data-result-run]")
     ?.addEventListener("click", (event) => {
@@ -1033,6 +1235,10 @@ function mountHistorySurface() {
 }
 function render() {
   if (disclosures.blocked()) return;
+  const currentQualityScroll =
+    document.querySelector<HTMLElement>(".noul-grid-scroll");
+  if (currentQualityScroll)
+    noulGridScrollLeft = currentQualityScroll.scrollLeft;
   disposeHistoryCharts?.();
   disposeHistoryCharts = null;
   if (!workspace.id) {
@@ -1577,6 +1783,19 @@ function render() {
         }
       }),
   );
+  if (tab === "results" && requestedTraceCase) {
+    const traceIndex = resultRows.findIndex(
+      (row) => row.case.id === requestedTraceCase,
+    );
+    const traceButton =
+      traceIndex < 0
+        ? null
+        : root.querySelector<HTMLElement>(`[data-trace="${traceIndex}"]`);
+    if (traceButton) {
+      requestedTraceCase = null;
+      traceButton.click();
+    }
+  }
   document.querySelector<HTMLButtonElement>("#add")!.onclick = () =>
     openAuthoring("case");
   document
@@ -1694,13 +1913,26 @@ function route() {
     id: match ? decodeURIComponent(match[1]) : null,
     tab: match?.[2] ?? "results",
     runId: new URLSearchParams(location.search).get("run"),
+    traceCase: new URLSearchParams(location.search).get("trace"),
   };
 }
 const initial = route();
-await navigate(initial.id, initial.tab, false, initial.runId);
+await navigate(
+  initial.id,
+  initial.tab,
+  false,
+  initial.runId,
+  initial.traceCase,
+);
 window.addEventListener("popstate", () => {
   const current = route();
-  void navigate(current.id, current.tab, false, current.runId);
+  void navigate(
+    current.id,
+    current.tab,
+    false,
+    current.runId,
+    current.traceCase,
+  );
 });
 setInterval(async () => {
   if (
