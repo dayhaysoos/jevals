@@ -1729,10 +1729,11 @@ try {
     await p.locator(".diagnosis-context-facts dt").allTextContents(),
     ["Model", "Yes threshold"],
   );
-  assert.equal(
-    await p.locator(".diagnosis-context summary").innerText(),
-    "Show saved prompt and criteria",
+  assert.deepEqual(
+    await p.locator(".diagnosis-prompt-context dt").allTextContents(),
+    ["Instructions", "Yes criteria", "No criteria"],
   );
+  assert.equal(await p.locator(".diagnosis-context details").count(), 0);
   assert.ok(
     (await p
       .locator(".noul-grid-scroll")

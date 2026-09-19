@@ -1047,12 +1047,12 @@ footer {
 }
 .case-diagnosis-state,
 .diagnosis-context-facts,
-.diagnosis-context details dl {
+.diagnosis-prompt-context {
   margin: 10px 0 0;
 }
 .case-diagnosis-state > div,
 .diagnosis-context-facts > div,
-.diagnosis-context details dl > div {
+.diagnosis-prompt-context > div {
   display: grid;
   grid-template-columns: minmax(150px, 0.24fr) minmax(0, 1fr);
   gap: 20px;
@@ -1097,14 +1097,8 @@ footer {
   overflow-wrap: anywhere;
   font-size: 12px;
 }
-.diagnosis-context details {
-  margin: 6px 0 0;
-  border-top: 1px solid var(--line);
+.diagnosis-prompt-context {
   border-bottom: 1px solid var(--line);
-  padding: 11px 0;
-}
-.diagnosis-context details[open] summary {
-  margin-bottom: 4px;
 }
 .case-diagnosis-actions {
   justify-content: flex-end;
@@ -1408,7 +1402,7 @@ footer {
   }
   .case-diagnosis-state > div,
   .diagnosis-context-facts > div,
-  .diagnosis-context details dl > div {
+  .diagnosis-prompt-context > div {
     grid-template-columns: 1fr;
     gap: 4px;
   }
