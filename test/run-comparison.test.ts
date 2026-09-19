@@ -397,14 +397,37 @@ test("history lanes split primitive changes instead of relabeling old metrics", 
 
   const history = historyQuestionRows([before, after]);
   assert.deepEqual(history.lanes, [
-    "Quality · noul · accuracy",
-    "Quality · score · pass rate",
+    { key: "quality:noul", label: "Quality · noul · accuracy" },
+    { key: "quality:score", label: "Quality · score · pass rate" },
   ]);
   assert.deepEqual(
     history.rows.map((row) => [row.runId, row.lane, row.value]),
     [
-      ["before", "Quality · noul · accuracy", 0.75],
-      ["after", "Quality · score · pass rate", 0.5],
+      ["before", "quality:noul", 0.75],
+      ["after", "quality:score", 0.5],
+    ],
+  );
+});
+
+test("same-named questions keep separate chart lanes", () => {
+  const run = summary("same-names", 1, "same");
+  run.questions = [
+    { id: "first", name: "Quality", type: "noul" },
+    { id: "second", name: "Quality", type: "noul" },
+  ];
+  run.questionMetrics.first = { ...run.metrics, accuracy: 0.75 };
+  run.questionMetrics.second = { ...run.metrics, accuracy: 0.5 };
+
+  const history = historyQuestionRows([run]);
+  assert.deepEqual(history.lanes, [
+    { key: "first:noul", label: "Quality · noul · accuracy" },
+    { key: "second:noul", label: "Quality · noul · accuracy" },
+  ]);
+  assert.deepEqual(
+    history.rows.map((row) => [row.lane, row.value]),
+    [
+      ["first:noul", 0.75],
+      ["second:noul", 0.5],
     ],
   );
 });

@@ -56,7 +56,8 @@ export function historyQuestionRows(runs: RunSummary[], questionId?: string) {
     .filter((question) => !questionId || question.id === questionId)
     .map((question) => ({
       ...question,
-      lane: `${question.name} · ${question.type} · ${question.type === "score" ? "pass rate" : "accuracy"}`,
+      laneKey: question.key,
+      laneLabel: `${question.name} · ${question.type} · ${question.type === "score" ? "pass rate" : "accuracy"}`,
     }));
   const best = new Set<string>();
   for (const question of lanes) {
@@ -101,7 +102,7 @@ export function historyQuestionRows(runs: RunSummary[], questionId?: string) {
         run,
         runId: run.id,
         index: index + 1,
-        lane: question.lane,
+        lane: question.laneKey,
         value,
         segment: `${question.key}:${segment.get(run.id)}:${epoch}`,
         best: best.has(`${question.key}:${run.id}`),
@@ -110,7 +111,13 @@ export function historyQuestionRows(runs: RunSummary[], questionId?: string) {
       });
     });
   }
-  return { rows, lanes: lanes.map((question) => question.lane) };
+  return {
+    rows,
+    lanes: lanes.map((question) => ({
+      key: question.laneKey,
+      label: question.laneLabel,
+    })),
+  };
 }
 
 function changeMarkers(runs: RunSummary[]) {
@@ -244,7 +251,12 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
           ticks: 3,
           tickFormat: (value) => `${Math.round(Number(value) * 100)}%`,
         },
-        fy: { axis: null, domain: data.lanes, label: null, padding: 0.22 },
+        fy: {
+          axis: null,
+          domain: data.lanes.map((lane) => lane.key),
+          label: null,
+          padding: 0.22,
+        },
         marks: [
           ...markers.map((marker) =>
             Plot.ruleX([marker], {
@@ -299,18 +311,15 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
             title: "label",
             pointerEvents: "none",
           }),
-          Plot.text(
-            data.lanes.map((lane) => ({ lane })),
-            {
-              fy: "lane",
-              text: "lane",
-              frameAnchor: "top-left",
-              dx: 4,
-              dy: 4,
-              fontWeight: 600,
-              fill: "#404040",
-            },
-          ),
+          Plot.text(data.lanes, {
+            fy: "key",
+            text: "label",
+            frameAnchor: "top-left",
+            dx: 4,
+            dy: 4,
+            fontWeight: 600,
+            fill: "#404040",
+          }),
           Plot.tip(
             data.rows,
             Plot.pointerX({

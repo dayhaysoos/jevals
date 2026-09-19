@@ -101,6 +101,13 @@ let noulQualityKey = "";
 let noulQualityState: "idle" | "loading" | "ready" | "error" = "idle";
 let noulQualityError = "";
 let noulQualityRequest = 0;
+function resetNoulQuality() {
+  noulQualityRequest++;
+  noulQuality = null;
+  noulQualityKey = "";
+  noulQualityState = "idle";
+  noulQualityError = "";
+}
 let selectedNoulCell: {
   key: string;
   runId: string;
@@ -429,7 +436,7 @@ function noulQualityGridMarkup(run: RunView) {
   if (noulQualityState === "loading" && noulQualityKey === key)
     return '<div class="quality-loading" role="status">Loading case quality history…</div>';
   if (noulQualityState === "error" && noulQualityKey === key)
-    return `<div class="quality-loading error" role="alert"><strong>Could not load case quality history.</strong><span>${esc(noulQualityError)}</span></div>`;
+    return `<div class="quality-loading error" role="alert"><strong>Could not load case quality history.</strong><span>${esc(noulQualityError)}</span><button type="button" id="retry-noul-quality">Retry</button></div>`;
   if (!noulQuality || noulQualityKey !== key)
     return '<div class="quality-loading" role="status">Preparing case quality history…</div>';
   const runs = noulQuality.runs;
@@ -783,6 +790,7 @@ async function navigate(
       },
     );
     if (!opened) return;
+    resetNoulQuality();
     tab = nextTab;
     evaluations = list!.evaluations;
     configured = list!.configured;
@@ -1262,7 +1270,9 @@ async function loadNoulQualityHistory() {
   const key = currentNoulQualityKey(run, question.id);
   if (
     noulQualityKey === key &&
-    (noulQualityState === "loading" || noulQualityState === "ready")
+    (noulQualityState === "loading" ||
+      noulQualityState === "ready" ||
+      noulQualityState === "error")
   )
     return;
   const request = ++noulQualityRequest;
@@ -1335,6 +1345,14 @@ function mountHistorySurface() {
     .querySelector<HTMLButtonElement>("#retry-history")
     ?.addEventListener("click", () => {
       historyLoadError = "";
+      render();
+    });
+  document
+    .querySelector<HTMLButtonElement>("#retry-noul-quality")
+    ?.addEventListener("click", () => {
+      noulQualityRequest++;
+      noulQualityState = "idle";
+      noulQualityError = "";
       render();
     });
   document

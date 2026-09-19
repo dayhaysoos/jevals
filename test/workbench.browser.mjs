@@ -1522,11 +1522,43 @@ try {
     if (value.run.status !== "running") break;
     await p.waitForTimeout(50);
   }
+  let releaseSingleNoulQuality;
+  let markSingleNoulQualityStarted;
+  const singleNoulQualityStarted = new Promise((resolve) => {
+    markSingleNoulQualityStarted = resolve;
+  });
+  const singleNoulQualityGate = new Promise((resolve) => {
+    releaseSingleNoulQuality = resolve;
+  });
+  let singleNoulQualityRequests = 0;
+  const singleNoulQualityMatcher = (uri) =>
+    uri.pathname === `/api/evaluations/${singleNoul.id}/noul-quality`;
+  await p.route(singleNoulQualityMatcher, async (route) => {
+    singleNoulQualityRequests++;
+    if (singleNoulQualityRequests === 1) {
+      markSingleNoulQualityStarted();
+      await singleNoulQualityGate;
+    }
+    await route.continue();
+  });
+  await call("open_evaluation", {
+    evaluationId: singleNoul.id,
+    tab: "results",
+  });
+  await singleNoulQualityStarted;
+  await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
+  releaseSingleNoulQuality();
   await call("open_evaluation", {
     evaluationId: singleNoul.id,
     tab: "results",
   });
   await p.waitForSelector(".noul-quality-grid");
+  assert.equal(
+    singleNoulQualityRequests,
+    2,
+    "returning after a canceled Noul load starts a fresh request",
+  );
+  await p.unroute(singleNoulQualityMatcher);
   assert.equal(
     await p.locator("#question-overview-chart svg").count(),
     1,
@@ -1650,6 +1682,21 @@ try {
         status: 503,
         contentType: "application/json",
         body: JSON.stringify({ error: "Temporary history failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  let noulQualityAttempts = 0;
+  const noulQualityMatcher = (uri) =>
+    uri.pathname === `/api/evaluations/${historyEval.id}/noul-quality`;
+  await p.route(noulQualityMatcher, async (route) => {
+    noulQualityAttempts++;
+    if (noulQualityAttempts === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Temporary Noul quality failure" }),
       });
       return;
     }
@@ -1779,7 +1826,17 @@ try {
   assert.ok(chartTitles.some((text) => text.includes("Model changed")));
   assert.ok(chartTitles.some((text) => text.includes("instructions changed")));
   await p.locator("#history-question").selectOption("refund");
+  await p.waitForSelector("#retry-noul-quality");
+  await p.waitForTimeout(100);
+  assert.equal(
+    noulQualityAttempts,
+    1,
+    "Noul quality failures wait for an explicit retry",
+  );
+  await p.locator("#retry-noul-quality").click();
   await p.waitForSelector(".noul-quality-grid");
+  assert.equal(noulQualityAttempts, 2);
+  await p.unroute(noulQualityMatcher);
   assert.equal(
     await p.locator(".noul-quality-grid .quality-run").count(),
     34,
