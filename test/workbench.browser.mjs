@@ -1713,6 +1713,14 @@ try {
       .innerText(),
     "Yes 20%",
   );
+  assert.equal(
+    await p
+      .locator(".diagnosis-measures > div")
+      .nth(2)
+      .locator("small")
+      .innerText(),
+    "0 means perfect · 1 means confidently wrong",
+  );
   assert.ok(
     (await p
       .locator(".noul-grid-scroll")
