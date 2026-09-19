@@ -189,7 +189,7 @@ export interface RunHistoryChartOptions {
   resourceMetric: ResourceMetric;
   onSelect: (
     runId: string,
-    source: "overview" | "quality",
+    source: "overview" | "quality" | "status" | "resources",
     ariaLabel: string,
   ) => void;
 }
@@ -366,6 +366,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
                   ? "#3155bf"
                   : "#737373",
           r: (row) => (row.run.outcome === "complete" ? 2.5 : 5),
+          href: (row) => href(row.runId),
           title: "label",
         }),
       ],
@@ -423,6 +424,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
           stroke: "#3155bf",
           strokeWidth: 1.5,
           r: (row) => (row.runId === options.selectedId ? 6 : 4),
+          href: (row) => href(row.runId),
           title: "label",
         }),
         Plot.tip(
@@ -448,11 +450,14 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       ).searchParams.get("run");
     if (!runId) return;
     event.preventDefault();
-    options.onSelect(
-      runId,
-      options.overview?.contains(link) ? "overview" : "quality",
-      link.getAttribute("aria-label") ?? "",
-    );
+    const source = options.overview?.contains(link)
+      ? "overview"
+      : options.quality?.contains(link)
+        ? "quality"
+        : options.status.contains(link)
+          ? "status"
+          : "resources";
+    options.onSelect(runId, source, link.getAttribute("aria-label") ?? "");
   };
   options.overview?.addEventListener("click", click);
   options.quality?.addEventListener("click", click);

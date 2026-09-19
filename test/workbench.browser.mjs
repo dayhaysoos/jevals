@@ -1752,15 +1752,14 @@ try {
     (await p.locator("#quality-history-chart a").count()) > 0,
     "chart points are keyboard-selectable links",
   );
-  assert.equal(
-    await p.locator("#status-history-chart a").count(),
-    0,
-    "status annotations do not duplicate the run selection tab stops",
+  assert.ok(
+    (await p.locator("#status-history-chart a[data-history-run]").count()) > 0,
+    "status points select their saved run",
   );
-  assert.equal(
-    await p.locator("#resource-history-chart a").count(),
-    0,
-    "resource annotations do not duplicate the run selection tab stops",
+  assert.ok(
+    (await p.locator("#resource-history-chart a[data-history-run]").count()) >
+      0,
+    "resource points select their saved run",
   );
   assert.match(
     await p

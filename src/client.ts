@@ -1321,7 +1321,14 @@ function mountHistorySurface() {
           runId,
           null,
           false,
-          `#${source === "overview" ? "question-overview-chart" : "quality-history-chart"} a[aria-label="${CSS.escape(ariaLabel)}"]`,
+          `#${
+            {
+              overview: "question-overview-chart",
+              quality: "quality-history-chart",
+              status: "status-history-chart",
+              resources: "resource-history-chart",
+            }[source]
+          } a[aria-label="${CSS.escape(ariaLabel)}"]`,
         ),
     });
   document
