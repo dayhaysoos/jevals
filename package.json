@@ -36,7 +36,8 @@
     "@observablehq/plot": "^0.6.17",
     "@typesafe-ai/sdk": "^0.6.0",
     "dotenv": "^18.0.0",
-    "express": "^5.2.1"
+    "express": "^5.2.1",
+    "motion": "^13.4.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

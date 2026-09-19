@@ -1662,12 +1662,10 @@ try {
     .locator(".noul-grid-scroll")
     .evaluate((element) => element.scrollLeft);
   await p.evaluate(() => {
-    window.__diagnosisTransitions = 0;
-    const start = document.startViewTransition.bind(document);
-    document.startViewTransition = (update) => {
-      window.__diagnosisTransitions++;
-      return start(update);
-    };
+    Object.defineProperty(Element.prototype, "animate", {
+      configurable: true,
+      value: undefined,
+    });
   });
   await p
     .locator(".noul-quality-grid .quality-cell.miss button")
@@ -1675,10 +1673,27 @@ try {
     .click();
   await p.waitForURL(`**/runs?run=${historyIds[2]}`);
   await p.waitForSelector("#case-diagnosis .diagnosis-state.miss");
-  assert.equal(
-    await p.evaluate(() => window.__diagnosisTransitions),
-    1,
-    "pointer selection uses the coordinated diagnosis view transition",
+  const diagnosisMotion = await p.evaluate(async () => {
+    const diagnosis = document.querySelector("#case-diagnosis");
+    const following = document.querySelector(".history-after-diagnosis");
+    const sample = () => ({
+      diagnosisOpacity: getComputedStyle(diagnosis).opacity,
+      diagnosisTransform: getComputedStyle(diagnosis).transform,
+      followingTransform: getComputedStyle(following).transform,
+    });
+    const first = sample();
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    return { first, second: sample() };
+  });
+  assert.notEqual(
+    diagnosisMotion.first.diagnosisOpacity,
+    diagnosisMotion.second.diagnosisOpacity,
+    "pointer selection visibly fades the diagnosis without native WAAPI",
+  );
+  assert.notEqual(
+    diagnosisMotion.first.followingTransform,
+    diagnosisMotion.second.followingTransform,
+    "pointer selection visibly settles displaced content without native WAAPI",
   );
   assert.equal(
     await p

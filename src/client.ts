@@ -28,6 +28,7 @@ import { EvaluationWorkspace } from "./workspace.js";
 import { decodeSuite } from "./snapshots.js";
 import { api } from "./api.js";
 import { registerWebMCP } from "./webmcp.js";
+import { animate } from "motion";
 import { stateObject, stateErrors, validateSchema } from "./state-schema.js";
 import {
   compareRuns,
@@ -972,19 +973,62 @@ function compactHistoryMarkup(
 ) {
   return `<div class="history"><h2 id="history-title" tabindex="-1">Run history</h2><p class="hint">${resultQuestion?.type === "score" ? "Best is ranked by lower mean absolute error, then pass rate," : "Best is ranked by accuracy, then lower Brier error,"} on the selected run’s exact case set. Incomplete runs are excluded.</p>${workspace.runs.length ? workspace.runs.map((r) => `<button class="history-row ${r.id === run?.id ? "selected" : ""}" data-run="${r.id}"><span><strong>${esc(r.name)}</strong><small>${new Date(r.createdAt).toLocaleString()} · ${esc(r.model)} · ${runOutcomeMarkup(r.outcome)}</small></span><span>${r.id === best?.id ? '<b class="best">Best on these cases</b>' : ""} ${r.questionMetrics[selectedQuestion]?.accuracy == null ? "—" : `${(r.questionMetrics[selectedQuestion]?.accuracy! * 100).toFixed(0)}%`}</span></button>`).join("") : '<p class="hint">Saved runs will appear here.</p>'}${best && !workspace.runs.some((r) => r.id === best.id) ? `<button class="history-row" data-run="${best.id}"><span><strong>${esc(best.name)}</strong><small>${new Date(best.createdAt).toLocaleString()} · ${esc(best.model)}</small></span><span><b class="best">Best on these cases</b> ${(best.questionMetrics[selectedQuestion].accuracy! * 100).toFixed(0)}%</span></button>` : ""}${workspace.runCursor !== null ? `<button id="load-older-runs" type="button" aria-busy="${workspace.isLoadingHistory}" ${workspace.isLoadingHistory ? "disabled" : ""}>Load older runs</button>` : ""}</div>`;
 }
-function renderDiagnosisChange(animate: boolean) {
-  const transitionDocument = document as Document & {
-    startViewTransition?: (update: () => void) => unknown;
-  };
-  if (
-    !animate ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches ||
-    !transitionDocument.startViewTransition
-  ) {
-    render();
+let diagnosisAnimations: ReturnType<typeof animate>[] = [];
+let diagnosisRenderPending = false;
+function renderBackgroundUpdate() {
+  if (diagnosisAnimations.length) {
+    diagnosisRenderPending = true;
     return;
   }
-  transitionDocument.startViewTransition(() => render());
+  render();
+}
+function renderDiagnosisChange(shouldAnimate: boolean) {
+  const previousContentTop = document
+    .querySelector<HTMLElement>(".history-after-diagnosis")
+    ?.getBoundingClientRect().top;
+  diagnosisAnimations.forEach((animation) => animation.stop());
+  diagnosisAnimations = [];
+  diagnosisRenderPending = false;
+  render();
+  if (!shouldAnimate || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return;
+  const diagnosis = document.querySelector<HTMLElement>("#case-diagnosis");
+  const followingContent = document.querySelector<HTMLElement>(
+    ".history-after-diagnosis",
+  );
+  if (!diagnosis || !followingContent || previousContentTop === undefined)
+    return;
+  const contentOffset =
+    previousContentTop - followingContent.getBoundingClientRect().top;
+  const animations = [
+    animate(
+      diagnosis,
+      {
+        opacity: [0.42, 1],
+        clipPath: ["inset(0 0 18% 0)", "inset(0 0 0 0)"],
+        transform: ["translateY(-10px)", "translateY(0)"],
+      },
+      { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
+    ),
+    animate(
+      followingContent,
+      {
+        transform: [`translateY(${contentOffset}px)`, "translateY(0px)"],
+      },
+      { duration: 0.32, ease: [0.16, 1, 0.3, 1] },
+    ),
+  ];
+  diagnosisAnimations = animations;
+  void Promise.allSettled(
+    animations.map((animation) => animation.finished),
+  ).then(() => {
+    if (diagnosisAnimations !== animations) return;
+    diagnosisAnimations = [];
+    if (diagnosisRenderPending) {
+      diagnosisRenderPending = false;
+      render();
+    }
+  });
 }
 async function selectHistoryRun(
   runId: string,
@@ -1059,7 +1103,7 @@ async function loadCompleteHistory() {
       workspace.runCursor !== null
     ) {
       if (!(await workspace.loadMoreRuns())) break;
-      if (workspace.id === id && tab === "runs") render();
+      if (workspace.id === id && tab === "runs") renderBackgroundUpdate();
     }
   } catch (error) {
     if (workspace.id === id && tab === "runs")
@@ -1067,7 +1111,7 @@ async function loadCompleteHistory() {
   } finally {
     if (historyLoadingFor === id) historyLoadingFor = null;
     if (workspace.id === id && tab === "runs" && version === historyLoadVersion)
-      render();
+      renderBackgroundUpdate();
   }
 }
 async function loadComparisonBaseline() {
@@ -1092,7 +1136,7 @@ async function loadComparisonBaseline() {
     return;
   }
   comparisonBaselineState = "loading";
-  render();
+  renderBackgroundUpdate();
   const selectedId = run.id;
   try {
     const payload = await api(
@@ -1117,7 +1161,7 @@ async function loadComparisonBaseline() {
     comparisonBaselineState = "error";
     comparisonBaselineError = (error as Error).message;
   }
-  render();
+  renderBackgroundUpdate();
 }
 async function loadNoulQualityHistory() {
   const id = workspace.id;
@@ -1154,7 +1198,7 @@ async function loadNoulQualityHistory() {
     noulQualityState = "error";
     noulQualityError = (error as Error).message;
   }
-  render();
+  renderBackgroundUpdate();
 }
 function mountHistorySurface() {
   if (tab !== "runs" || !workspace.id) return;
