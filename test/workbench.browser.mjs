@@ -1705,6 +1705,14 @@ try {
     await p.locator("#case-diagnosis").innerText(),
     /Expected Yes[\s\S]*20% to Yes and 80% to No[\s\S]*produced No[\s\S]*0\.640/,
   );
+  assert.equal(
+    await p
+      .locator(".diagnosis-measures > div")
+      .nth(1)
+      .locator("strong")
+      .innerText(),
+    "Yes 20%",
+  );
   assert.ok(
     (await p
       .locator(".noul-grid-scroll")
