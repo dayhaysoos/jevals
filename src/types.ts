@@ -102,6 +102,8 @@ export interface QuestionDefinitionFingerprint {
   name: string;
   instructions: string;
   criteria: string;
+  options?: Record<string, string> | null;
+  rubric?: string | null;
   threshold: string | null;
 }
 export interface RunDefinitionFingerprint {

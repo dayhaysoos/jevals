@@ -41,7 +41,31 @@ export function runHistoryChanges(
       labels.push(`${name}: name changed`);
     if (oldQuestion.instructions !== newQuestion.instructions)
       labels.push(`${name}: instructions changed`);
-    if (oldQuestion.criteria !== newQuestion.criteria)
+    if (newQuestion.type === "choice") {
+      const oldOptions = oldQuestion.options ?? {};
+      const newOptions = newQuestion.options ?? {};
+      const oldLabels = Object.keys(oldOptions).sort();
+      const newLabels = Object.keys(newOptions).sort();
+      const labelsChanged =
+        JSON.stringify(oldLabels) !== JSON.stringify(newLabels);
+      if (labelsChanged) labels.push(`${name}: option labels changed`);
+      const oldDescriptions = labelsChanged
+        ? Object.values(oldOptions).sort()
+        : oldLabels.map((label) => oldOptions[label]);
+      const newDescriptions = labelsChanged
+        ? Object.values(newOptions).sort()
+        : newLabels.map((label) => newOptions[label]);
+      if (JSON.stringify(oldDescriptions) !== JSON.stringify(newDescriptions))
+        labels.push(`${name}: option descriptions changed`);
+    } else if (
+      newQuestion.type === "score" &&
+      oldQuestion.rubric !== newQuestion.rubric
+    )
+      labels.push(`${name}: rubric changed`);
+    else if (
+      newQuestion.type === "noul" &&
+      oldQuestion.criteria !== newQuestion.criteria
+    )
       labels.push(`${name}: criteria changed`);
     if (oldQuestion.threshold !== newQuestion.threshold)
       labels.push(`${name}: threshold changed`);

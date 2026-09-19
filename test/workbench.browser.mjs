@@ -1498,6 +1498,44 @@ try {
     }
     await p.waitForTimeout(50);
   }
+  const noulQuestion = mixed.suite.questions.find(
+    (question) => question.type === "noul",
+  );
+  assert.ok(noulQuestion);
+  const singleNoul = await call("create_evaluation", {
+    name: "Noul only history",
+    questions: [noulQuestion],
+    cases: [
+      {
+        ...mixed.suite.cases[0],
+        expectations: {
+          [noulQuestion.id]: { value: true, rationale: "Reviewed" },
+        },
+      },
+    ],
+  });
+  const singleNoulAccepted = await call("run_evaluation", {
+    evaluationId: singleNoul.id,
+  });
+  for (let i = 0; i < 100; i++) {
+    const value = await call("get_run", { runId: singleNoulAccepted.id });
+    if (value.run.status !== "running") break;
+    await p.waitForTimeout(50);
+  }
+  await call("open_evaluation", {
+    evaluationId: singleNoul.id,
+    tab: "results",
+  });
+  await p.waitForSelector(".noul-quality-grid");
+  assert.equal(
+    await p.locator("#question-overview-chart svg").count(),
+    1,
+    "a single Noul keeps its primary-metric trend above the case grid",
+  );
+  assert.match(
+    await p.locator(".history-legend").innerText(),
+    /Partial run[\s\S]*Best observed[\s\S]*Case-set boundary/,
+  );
   await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
   console.log("Choice visual evidence:", choiceVisualDir);
   // Large saved history: index pages and selected views stay trace-free; best spans all pages.

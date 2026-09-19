@@ -180,6 +180,40 @@ test("new and primitive-changed questions keep selected metrics without deltas",
   assert.equal(changedMetric.primaryBefore, null);
   assert.equal(changedMetric.primaryAfter, 1);
   assert.equal(changedMetric.primaryDelta, null);
+
+  const wordingChanged = structuredClone(after);
+  const choice = wordingChanged.suite.questions.find(
+    (question) => question.id === "department",
+  );
+  if (choice?.type !== "choice") assert.fail("Expected Choice fixture");
+  choice.criteria = { support: "Returns", billing: "Invoices" };
+  const choiceChanges = compareRuns(after, wordingChanged).definitions.filter(
+    (change) => change.questionId === "department",
+  );
+  assert.deepEqual(
+    choiceChanges.map((change) => change.kind),
+    ["options", "criteria"],
+  );
+  assert.deepEqual(
+    choiceChanges.map((change) => change.label),
+    [
+      "Department: option labels changed",
+      "Department: option descriptions changed",
+    ],
+  );
+
+  const rubricChanged = structuredClone(after);
+  const severity = rubricChanged.suite.questions.find(
+    (question) => question.id === "severity",
+  );
+  if (severity?.type !== "score") assert.fail("Expected Score fixture");
+  severity.criteria[1] = "Moderate";
+  assert.ok(
+    compareRuns(after, rubricChanged).definitions.some(
+      (change) =>
+        change.kind === "rubric" && change.label === "Severity: rubric changed",
+    ),
+  );
 });
 
 test("primitive changes do not masquerade as question membership changes", () => {
@@ -208,6 +242,47 @@ test("primitive changes do not masquerade as question membership changes", () =>
   }));
   assert.deepEqual(runHistoryChanges(before, after).labels, [
     "Refund: primitive changed",
+  ]);
+});
+
+test("summary annotations distinguish option labels, descriptions, and rubrics", () => {
+  const beforeSuite = structuredClone(suite);
+  beforeSuite.questions.push({
+    id: "department",
+    name: "Department",
+    type: "choice",
+    instructions: "Choose",
+    criteria: { returns: "Returns", billing: "Billing" },
+  });
+  const afterSuite = structuredClone(beforeSuite);
+  const choice = afterSuite.questions.find(
+    (question) => question.id === "department",
+  );
+  if (choice?.type !== "choice") assert.fail("Expected Choice fixture");
+  choice.criteria = { support: "Returns", billing: "Invoices" };
+  const scoreQuestion = afterSuite.questions.find(
+    (question) => question.id === "severity",
+  );
+  if (scoreQuestion?.type !== "score") assert.fail("Expected Score fixture");
+  scoreQuestion.criteria[1] = "Moderate";
+  const before = summary("before-wording", 1, "same");
+  const after = summary("after-wording", 2, "same");
+  before.definition = definitionFingerprint(beforeSuite);
+  after.definition = definitionFingerprint(afterSuite);
+  before.questions = beforeSuite.questions.map(({ id, name, type }) => ({
+    id,
+    name,
+    type,
+  }));
+  after.questions = afterSuite.questions.map(({ id, name, type }) => ({
+    id,
+    name,
+    type,
+  }));
+  assert.deepEqual(runHistoryChanges(before, after).labels, [
+    "Department: option labels changed",
+    "Department: option descriptions changed",
+    "Severity: rubric changed",
   ]);
 });
 

@@ -9,6 +9,8 @@ export type ChangeKind =
   | "type"
   | "instructions"
   | "criteria"
+  | "options"
+  | "rubric"
   | "threshold";
 
 export interface DefinitionChange {
@@ -76,13 +78,18 @@ function stringify(value: unknown) {
   return String(value);
 }
 
-function questionCriteria(question: Question) {
-  if (question.type === "noul") return { yes: question.yes, no: question.no };
-  if (question.type === "choice")
-    return Object.fromEntries(
-      Object.entries(question.criteria).sort(([a], [b]) => a.localeCompare(b)),
-    );
-  return question.criteria;
+function choiceLabels(question: Extract<Question, { type: "choice" }>) {
+  return Object.keys(question.criteria).sort();
+}
+
+function choiceDescriptions(
+  question: Extract<Question, { type: "choice" }>,
+  labelsChanged: boolean,
+) {
+  const labels = choiceLabels(question);
+  return labelsChanged
+    ? Object.values(question.criteria).sort()
+    : labels.map((label) => question.criteria[label]);
 }
 
 function definitionChanges(before: RunView, after: RunView) {
@@ -138,16 +145,49 @@ function definitionChanges(before: RunView, after: RunView) {
         before: old.instructions,
         after: question.instructions,
       });
-    if (
-      JSON.stringify(questionCriteria(old)) !==
-      JSON.stringify(questionCriteria(question))
+    if (old.type === "choice" && question.type === "choice") {
+      const oldLabels = choiceLabels(old);
+      const newLabels = choiceLabels(question);
+      const labelsChanged =
+        JSON.stringify(oldLabels) !== JSON.stringify(newLabels);
+      if (labelsChanged)
+        changes.push({
+          kind: "options",
+          label: `${question.name}: option labels changed`,
+          questionId: question.id,
+          before: oldLabels.join(" · "),
+          after: newLabels.join(" · "),
+        });
+      const oldDescriptions = choiceDescriptions(old, labelsChanged);
+      const newDescriptions = choiceDescriptions(question, labelsChanged);
+      if (JSON.stringify(oldDescriptions) !== JSON.stringify(newDescriptions))
+        changes.push({
+          kind: "criteria",
+          label: `${question.name}: option descriptions changed`,
+          questionId: question.id,
+          before: stringify(oldDescriptions),
+          after: stringify(newDescriptions),
+        });
+    } else if (old.type === "score" && question.type === "score") {
+      if (JSON.stringify(old.criteria) !== JSON.stringify(question.criteria))
+        changes.push({
+          kind: "rubric",
+          label: `${question.name}: rubric changed`,
+          questionId: question.id,
+          before: stringify(old.criteria),
+          after: stringify(question.criteria),
+        });
+    } else if (
+      old.type === "noul" &&
+      question.type === "noul" &&
+      (old.yes !== question.yes || old.no !== question.no)
     )
       changes.push({
         kind: "criteria",
         label: `${question.name}: criteria changed`,
         questionId: question.id,
-        before: stringify(questionCriteria(old)),
-        after: stringify(questionCriteria(question)),
+        before: stringify({ yes: old.yes, no: old.no }),
+        after: stringify({ yes: question.yes, no: question.no }),
       });
     if (
       old.type === "noul" &&
