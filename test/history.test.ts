@@ -91,6 +91,15 @@ test("home, bounded history and selected judgments do not read full run records"
     );
     const selected = store.selectedRun("run-0", evaluation.id)!;
     assert.equal(selected.run.id, "run-0");
+    const quality = store.noulQualityHistory(
+      evaluation.id,
+      "judgment",
+      "same",
+    )!;
+    assert.equal(quality.runs.length, 35);
+    assert.equal(quality.runs[0].cases[0].expectedSupport, 0.8);
+    assert.ok(Math.abs(quality.runs[0].cases[0].brier! - 0.04) < 1e-10);
+    assert.equal(JSON.stringify(quality).includes("trace-marker"), false);
     assert.equal(fullRecordQueries, 0);
     assert.equal(JSON.stringify(first).includes("trace-marker"), false);
     assert.equal("suite" in first.runs[0], false);

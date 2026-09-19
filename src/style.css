@@ -752,17 +752,202 @@ footer {
   color: #404040;
   margin: 22px 0 18px;
 }
-.run-picker {
+.history-controls {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 22px 0 16px;
+}
+.run-picker,
+.history-question-picker {
   display: grid;
-  grid-template-columns: auto minmax(220px, 360px);
+  grid-template-columns: auto minmax(200px, 360px);
   align-items: center;
-  justify-content: end;
   gap: 10px;
-  margin: 0 0 16px auto;
+  margin: 0;
   width: fit-content;
 }
-.run-picker select {
+.run-picker {
+  margin-left: auto;
+}
+.run-picker select,
+.history-question-picker select {
   margin: 0;
+}
+.quality-heading {
+  margin: 28px 0 14px;
+}
+.quality-heading h3 {
+  font-size: 15px;
+  margin: 0 0 6px;
+}
+.quality-heading p,
+.quality-note {
+  color: #595959;
+  font-size: 12px;
+  margin: 0;
+  max-width: 76ch;
+}
+.quality-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-bottom: 10px;
+  color: #4d4d4d;
+  font-size: 11px;
+}
+.quality-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.quality-swatch {
+  width: 10px;
+  height: 10px;
+  border: 1px solid transparent;
+}
+.quality-swatch.strong,
+.quality-cell.strong button {
+  background: #e8f2ed;
+  color: #204e3d;
+}
+.quality-swatch.strong {
+  border-color: #6c9c89;
+}
+.quality-swatch.near,
+.quality-cell.near button {
+  background: #fff4d6;
+  color: #72520c;
+}
+.quality-swatch.near {
+  border-color: #c49a37;
+}
+.quality-swatch.miss,
+.quality-cell.miss button {
+  background: #f8e8e6;
+  color: #7c2923;
+}
+.quality-swatch.miss {
+  border-color: #bc6d66;
+}
+.quality-swatch.unavailable,
+.quality-cell.unavailable {
+  background: #f1f1f1;
+  color: #666;
+}
+.quality-swatch.unavailable {
+  border-color: #aaa;
+}
+.noul-grid-scroll {
+  width: 100%;
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: #fff;
+  max-height: min(62vh, 620px);
+}
+.noul-grid-scroll:focus-visible {
+  outline: 2px solid #3155bf;
+  outline-offset: 2px;
+}
+.noul-quality-grid {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+.noul-quality-grid th,
+.noul-quality-grid td {
+  border: 0;
+  border-right: 1px solid #e5e5e5;
+  border-bottom: 1px solid #e5e5e5;
+  padding: 0;
+  width: 116px;
+  min-width: 116px;
+  text-align: center;
+}
+.noul-quality-grid tr:last-child th,
+.noul-quality-grid tr:last-child td {
+  border-bottom: 0;
+}
+.noul-quality-grid th:last-child,
+.noul-quality-grid td:last-child {
+  border-right: 0;
+}
+.noul-quality-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #fafafa;
+}
+.noul-quality-grid .quality-case-heading,
+.noul-quality-grid tbody th {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  width: 190px;
+  min-width: 190px;
+  padding: 12px 14px;
+  background: #fff;
+  text-align: left;
+}
+.noul-quality-grid .quality-case-heading {
+  z-index: 4;
+  background: #fafafa;
+}
+.noul-quality-grid tbody th strong,
+.quality-run strong,
+.quality-cell strong {
+  display: block;
+  font-size: 12px;
+}
+.noul-quality-grid tbody th small,
+.quality-run span,
+.quality-run small,
+.quality-cell small {
+  display: block;
+  margin-top: 3px;
+  color: inherit;
+  font-size: 10px;
+  font-weight: 500;
+}
+.quality-run button,
+.quality-cell button {
+  width: 100%;
+  min-height: 64px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 8px;
+}
+.quality-run button:hover,
+.quality-cell button:hover {
+  box-shadow: inset 0 0 0 2px #3155bf;
+}
+.quality-run.selected,
+.quality-cell.selected button {
+  box-shadow: inset 0 -3px 0 #171717;
+}
+.quality-cell.unavailable {
+  padding: 8px;
+}
+.quality-note {
+  margin-top: 10px;
+}
+.quality-loading {
+  min-height: 180px;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 6px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  color: #595959;
+}
+.quality-loading.error {
+  color: #7c2923;
 }
 .history-legend {
   display: flex;
@@ -1009,6 +1194,17 @@ footer {
     justify-content: stretch;
     width: 100%;
     margin: 0 0 16px;
+  }
+  .history-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .history-question-picker {
+    grid-template-columns: 1fr;
+    width: 100%;
+  }
+  .run-picker {
+    margin: 0;
   }
   .resource-heading label {
     min-width: 0;

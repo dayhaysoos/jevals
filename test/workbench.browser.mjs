@@ -1477,7 +1477,7 @@ try {
     for (let i = 0; i < 35; i++) {
       const id = `history-${String(i).padStart(2, "0")}`;
       historyIds.push(id);
-      const probability = i === 0 ? 0.99 : 0.8;
+      const probability = i === 0 ? 0.99 : i === 1 ? 0.55 : i === 2 ? 0.2 : 0.8;
       const runSuite = structuredClone(historyEval.suite);
       if (i >= 25) runSuite.model = "jev-history-revision";
       if (i >= 30)
@@ -1593,6 +1593,7 @@ try {
   assert.equal(await p.locator("#quality-history-chart svg").count(), 1);
   assert.equal(await p.locator("#status-history-chart svg").count(), 1);
   assert.equal(await p.locator("#history-run-picker").count(), 1);
+  assert.equal(await p.locator("#history-question").inputValue(), "department");
   assert.ok(
     (await p.locator("#quality-history-chart a").count()) > 0,
     "chart points are keyboard-selectable links",
@@ -1616,7 +1617,7 @@ try {
     "chart links name their run and question context",
   );
   const chartTitles = await p
-    .locator("#quality-history-chart title")
+    .locator("#status-history-chart title")
     .allTextContents();
   assert.ok(
     chartTitles.filter((text) => text.includes("Case set changed")).length >= 2,
@@ -1624,6 +1625,35 @@ try {
   );
   assert.ok(chartTitles.some((text) => text.includes("Model changed")));
   assert.ok(chartTitles.some((text) => text.includes("instructions changed")));
+  await p.locator("#history-question").selectOption("refund");
+  await p.waitForSelector(".noul-quality-grid");
+  assert.equal(
+    await p.locator(".noul-quality-grid .quality-run").count(),
+    34,
+    "Noul grid includes only runs from the selected run's comparable case set",
+  );
+  assert.equal(await p.locator("#quality-history-chart").count(), 0);
+  assert.equal(await p.locator(".noul-quality-grid tbody tr").count(), 1);
+  assert.match(
+    await p.locator(".noul-quality-grid tbody tr").first().innerText(),
+    /80%/,
+  );
+  assert.match(
+    await p.locator(".noul-quality-grid .quality-run").last().innerText(),
+    /1\/1 correct[\s\S]*Mean Brier 0\.040/,
+  );
+  assert.match(
+    await p
+      .locator(".noul-quality-grid .quality-cell button")
+      .last()
+      .getAttribute("aria-label"),
+    /80% probability on the expected yes answer · Brier error 0\.040 · Comfortable match/,
+  );
+  assert.ok(await p.locator(".noul-quality-grid .quality-cell.near").count());
+  assert.ok(await p.locator(".noul-quality-grid .quality-cell.miss").count());
+  assert.equal(await p.locator("#status-history-chart svg").count(), 1);
+  assert.equal(await p.locator("#resource-history-chart svg").count(), 1);
+  assert.equal(traceFetches, 0, "Noul history stays trace-free");
   await p.locator("#resource-metric").selectOption("latencyMs");
   assert.match(
     await p.locator("#resource-history-chart").innerText(),
@@ -1653,6 +1683,7 @@ try {
   await p.waitForURL(`**/runs?run=${historyIds[0]}`);
   await p.getByRole("link", { name: "Open full results" }).click();
   await p.waitForURL(`**/results?run=${historyIds[0]}`);
+  await p.locator("#result-question").selectOption("department");
   assert.equal(await p.locator(".choice-distribution").count(), 1);
   assert.match(
     await p.locator(".results-panel tbody").last().innerText(),

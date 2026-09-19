@@ -112,6 +112,32 @@ export interface RunHistoryPage {
   runs: RunSummary[];
   nextCursor: number | null;
 }
+export interface NoulCaseQuality {
+  caseId: string;
+  caseName: string;
+  expected: boolean;
+  probability: number | null;
+  expectedSupport: number | null;
+  brier: number | null;
+  correct: boolean | null;
+  error: string | null;
+}
+export interface NoulRunQuality {
+  runId: string;
+  sequence: number;
+  createdAt: string;
+  datasetKey: string;
+  outcome: RunSummary["outcome"];
+  threshold: number;
+  accuracy: number | null;
+  meanBrier: number | null;
+  cases: NoulCaseQuality[];
+}
+export interface NoulQualityHistory {
+  question: Pick<NoulQuestion, "id" | "name" | "type">;
+  datasetKey: string;
+  runs: NoulRunQuality[];
+}
 export interface SelectedRun {
   run: RunView;
   bestRuns: Record<string, RunSummary | null>;
