@@ -25,7 +25,7 @@ import {
   type SnapshotEvaluation,
 } from "./snapshots.js";
 // Bump when derived metrics or projection shape change; historical JSON stays untouched.
-const projectionVersion = 4;
+const projectionVersion = 5;
 export class Store {
   readonly db: DatabaseSync;
   constructor(path: string, options: { starter?: boolean } = {}) {
