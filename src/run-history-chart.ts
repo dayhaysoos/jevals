@@ -1,6 +1,6 @@
 import * as Plot from "@observablehq/plot";
 import { rankRuns } from "./run-ranking.js";
-import { runHistoryChanges } from "./run-history.js";
+import { orderedRunSummaries, runHistoryChanges } from "./run-history.js";
 import type { RunSummary } from "./types.js";
 
 export type ResourceMetric =
@@ -25,12 +25,6 @@ interface ResourceDatum {
   value: number;
   segment: string;
   label: string;
-}
-
-function orderedRuns(runs: RunSummary[]) {
-  return [...runs].sort(
-    (a, b) => a.sequence - b.sequence || a.id.localeCompare(b.id),
-  );
 }
 
 function segments(runs: RunSummary[]) {
@@ -163,6 +157,7 @@ function decorateLinks(container: HTMLElement, runs: Map<string, RunSummary>) {
 }
 
 export interface RunHistoryChartOptions {
+  overview?: HTMLElement;
   quality?: HTMLElement;
   status: HTMLElement;
   resources: HTMLElement;
@@ -176,124 +171,136 @@ export interface RunHistoryChartOptions {
 
 /** Owns Plot rendering and resize behavior; application selection stays outside. */
 export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
-  const runs = orderedRuns(options.runs);
+  const runs = orderedRunSummaries(options.runs);
   const byId = new Map(runs.map((run) => [run.id, run]));
-  const { rows, lanes } = questionRows(runs, options.questionId);
+  const selectedQuestion = questionRows(runs, options.questionId);
+  const overviewQuestions = questionRows(runs);
   const markers = changeMarkers(runs);
   const segment = segments(runs);
   const render = () => {
     const width = Math.max(
       620,
-      options.quality?.clientWidth || options.resources.clientWidth || 620,
+      options.overview?.clientWidth ||
+        options.quality?.clientWidth ||
+        options.resources.clientWidth ||
+        620,
     );
     const href = (runId: string) =>
       `/evaluations/${encodeURIComponent(options.evaluationId)}/results?run=${encodeURIComponent(runId)}`;
-    const complete = rows.filter((row) => !row.partial);
-    const selected = rows.filter((row) => row.runId === options.selectedId);
-    const quality = options.quality
-      ? Plot.plot({
-          width,
-          height: Math.max(230, lanes.length * 148 + 60),
-          marginTop: 22,
-          marginRight: 28,
-          marginBottom: 42,
-          marginLeft: 54,
-          style: { fontFamily: "Inter, sans-serif", fontSize: "12px" },
-          x: {
-            domain: [1, Math.max(1, runs.length)],
-            label: "Saved run →",
-            ticks: Math.min(10, runs.length),
-            tickFormat: (value) => `#${value}`,
-          },
-          y: {
-            domain: [0, 1],
-            label: null,
-            grid: true,
-            insetTop: 22,
-            insetBottom: 4,
-            ticks: 3,
-            tickFormat: (value) => `${Math.round(Number(value) * 100)}%`,
-          },
-          fy: { axis: null, domain: lanes, label: null, padding: 0.22 },
-          marks: [
-            ...markers.map((marker) =>
-              Plot.ruleX([marker], {
-                x: "index",
-                stroke: marker.dataset ? "#8a6d1f" : "#b8b8b8",
-                strokeDasharray: marker.dataset ? "5,4" : "2,4",
-                strokeWidth: marker.dataset ? 1.5 : 1,
-                title: "label",
-              }),
-            ),
-            Plot.lineY(complete, {
+    const qualityPlot = (
+      container: HTMLElement | undefined,
+      data: ReturnType<typeof questionRows>,
+    ) => {
+      if (!container) return;
+      const complete = data.rows.filter((row) => !row.partial);
+      const selected = data.rows.filter(
+        (row) => row.runId === options.selectedId,
+      );
+      const plot = Plot.plot({
+        width,
+        height: Math.max(230, data.lanes.length * 148 + 60),
+        marginTop: 22,
+        marginRight: 28,
+        marginBottom: 42,
+        marginLeft: 54,
+        style: { fontFamily: "Inter, sans-serif", fontSize: "12px" },
+        x: {
+          domain: [1, Math.max(1, runs.length)],
+          label: "Saved run →",
+          ticks: Math.min(10, runs.length),
+          tickFormat: (value) => `#${value}`,
+        },
+        y: {
+          domain: [0, 1],
+          label: null,
+          grid: true,
+          insetTop: 22,
+          insetBottom: 4,
+          ticks: 3,
+          tickFormat: (value) => `${Math.round(Number(value) * 100)}%`,
+        },
+        fy: { axis: null, domain: data.lanes, label: null, padding: 0.22 },
+        marks: [
+          ...markers.map((marker) =>
+            Plot.ruleX([marker], {
               x: "index",
-              y: "value",
-              fy: "lane",
-              z: "segment",
-              stroke: "#525252",
-              strokeWidth: 1.75,
-            }),
-            Plot.dot(rows, {
-              x: "index",
-              y: "value",
-              fy: "lane",
-              fill: (row) => (row.partial ? "#a46711" : "#ffffff"),
-              stroke: (row) => (row.partial ? "#a46711" : "#404040"),
-              strokeWidth: 1.5,
-              r: 4,
-              href: (row) => href(row.runId),
+              stroke: marker.dataset ? "#3155bf" : "#b8b8b8",
+              strokeDasharray: marker.dataset ? "5,4" : "2,4",
+              strokeWidth: marker.dataset ? 1.5 : 1,
               title: "label",
             }),
-            Plot.dot(
-              rows.filter((row) => row.best),
-              {
-                x: "index",
-                y: "value",
-                fy: "lane",
-                fill: "none",
-                stroke: "#245c48",
-                strokeWidth: 2,
-                r: 7,
-                title: (row) => `Best observed · ${row.label}`,
-                pointerEvents: "none",
-              },
-            ),
-            Plot.dot(selected, {
+          ),
+          Plot.lineY(complete, {
+            x: "index",
+            y: "value",
+            fy: "lane",
+            z: "segment",
+            stroke: "#525252",
+            strokeWidth: 1.75,
+          }),
+          Plot.dot(data.rows, {
+            x: "index",
+            y: "value",
+            fy: "lane",
+            fill: (row) => (row.partial ? "#a46711" : "#ffffff"),
+            stroke: (row) => (row.partial ? "#a46711" : "#404040"),
+            strokeWidth: 1.5,
+            r: 4,
+            href: (row) => href(row.runId),
+            title: "label",
+          }),
+          Plot.dot(
+            data.rows.filter((row) => row.best),
+            {
               x: "index",
               y: "value",
               fy: "lane",
-              fill: "#171717",
-              stroke: "#ffffff",
+              fill: "none",
+              stroke: "#3155bf",
               strokeWidth: 2,
-              r: 6,
-              title: "label",
+              r: 7,
+              title: (row) => `Best observed · ${row.label}`,
               pointerEvents: "none",
+            },
+          ),
+          Plot.dot(selected, {
+            x: "index",
+            y: "value",
+            fy: "lane",
+            fill: "#171717",
+            stroke: "#ffffff",
+            strokeWidth: 2,
+            r: 6,
+            title: "label",
+            pointerEvents: "none",
+          }),
+          Plot.text(
+            data.lanes.map((lane) => ({ lane })),
+            {
+              fy: "lane",
+              text: "lane",
+              frameAnchor: "top-left",
+              dx: 4,
+              dy: 4,
+              fontWeight: 600,
+              fill: "#404040",
+            },
+          ),
+          Plot.tip(
+            data.rows,
+            Plot.pointerX({
+              x: "index",
+              y: "value",
+              fy: "lane",
+              title: "label",
             }),
-            Plot.text(
-              lanes.map((lane) => ({ lane })),
-              {
-                fy: "lane",
-                text: "lane",
-                frameAnchor: "top-left",
-                dx: 4,
-                dy: 4,
-                fontWeight: 600,
-                fill: "#404040",
-              },
-            ),
-            Plot.tip(
-              rows,
-              Plot.pointerX({
-                x: "index",
-                y: "value",
-                fy: "lane",
-                title: "label",
-              }),
-            ),
-          ],
-        })
-      : null;
-    if (quality) options.quality!.replaceChildren(quality);
+          ),
+        ],
+      });
+      container.replaceChildren(plot);
+    };
+    qualityPlot(options.overview, overviewQuestions);
+    qualityPlot(options.quality, selectedQuestion);
 
     const statusRows = runs.map((run, index) => ({
       run,
@@ -317,7 +324,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
         ...markers.map((marker) =>
           Plot.ruleX([marker], {
             x: "index",
-            stroke: marker.dataset ? "#8a6d1f" : "#b8b8b8",
+            stroke: marker.dataset ? "#3155bf" : "#b8b8b8",
             strokeDasharray: marker.dataset ? "5,4" : "2,4",
             title: "label",
           }),

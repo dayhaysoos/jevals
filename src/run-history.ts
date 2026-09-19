@@ -5,6 +5,13 @@ export interface RunHistoryChange {
   labels: string[];
 }
 
+/** Canonical chronological order for every run-history surface. */
+export function orderedRunSummaries(runs: RunSummary[]) {
+  return [...runs].sort(
+    (a, b) => a.sequence - b.sequence || a.id.localeCompare(b.id),
+  );
+}
+
 /** Shared change vocabulary for chart annotations and textual history. */
 export function runHistoryChanges(
   before: RunSummary,

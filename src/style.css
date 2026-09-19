@@ -815,11 +815,11 @@ footer {
 }
 .quality-swatch.near,
 .quality-cell.near button {
-  background: #fff4d6;
-  color: #72520c;
+  background: #edf1f8;
+  color: #304b77;
 }
 .quality-swatch.near {
-  border-color: #c49a37;
+  border-color: #8aa0c2;
 }
 .quality-swatch.miss,
 .quality-cell.miss button {
@@ -988,7 +988,7 @@ footer {
   color: #245c48;
 }
 .diagnosis-state.near {
-  color: #76570f;
+  color: #31598a;
 }
 .diagnosis-state.miss {
   color: #8d3029;
@@ -1153,13 +1153,13 @@ footer {
 .legend-best {
   width: 11px;
   height: 11px;
-  border: 2px solid #245c48;
+  border: 2px solid #3155bf;
   border-radius: 50%;
 }
 .legend-boundary {
   width: 1px;
   height: 14px;
-  border-left: 1px dashed #8a6d1f;
+  border-left: 1px dashed #3155bf;
 }
 .history-chart-scroll {
   width: 100%;
@@ -1330,8 +1330,8 @@ footer {
   background: #fafafa;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 .comparison-section details summary {
   display: flex;
@@ -1344,7 +1344,7 @@ footer {
 }
 .transition.improved,
 .transition.recovered {
-  color: #245c48;
+  color: #3155bf;
 }
 .transition.regressed,
 .transition.newly-errored {

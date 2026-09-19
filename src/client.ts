@@ -39,7 +39,7 @@ import {
   mountRunHistoryCharts,
   type ResourceMetric,
 } from "./run-history-chart.js";
-import { runHistoryChanges } from "./run-history.js";
+import { orderedRunSummaries, runHistoryChanges } from "./run-history.js";
 import { rankRuns } from "./run-ranking.js";
 const root = document.querySelector<HTMLDivElement>("#app")!;
 let evaluations: EvaluationSummary[] = [];
@@ -107,6 +107,12 @@ let selectedNoulCell: {
 } | null = null;
 let noulGridScrollLeft = 0;
 let requestedTraceCase: string | null = null;
+let traceView: {
+  runId: string;
+  questionId: string;
+  caseId: string;
+  markup: string;
+} | null = null;
 const pendingRuns = new Set<string>();
 function isRunning(id: string) {
   return (
@@ -119,6 +125,15 @@ const disclosures = new Disclosures(() => render());
 let stateView: "form" | "json" = "form";
 let schemaOpen = false;
 let traceRequest = 0;
+function clearTrace() {
+  traceRequest++;
+  traceView = null;
+}
+function traceMarkup(runId: string, questionId: string) {
+  return traceView?.runId === runId && traceView.questionId === questionId
+    ? traceView.markup
+    : "";
+}
 const money = (n: number | null) =>
   n === null ? "Unavailable" : `$${n.toFixed(8)}`;
 function runOutcomeMarkup(outcome: ReturnType<typeof runOutcome>) {
@@ -143,9 +158,7 @@ function resetComparison() {
   comparisonBaselineError = "";
 }
 function orderedHistory() {
-  return [...workspace.runs].sort(
-    (a, b) => a.sequence - b.sequence || a.id.localeCompare(b.id),
-  );
+  return orderedRunSummaries(workspace.runs);
 }
 function percent(value: number | null) {
   return value === null ? "—" : `${(value * 100).toFixed(1)}%`;
@@ -170,6 +183,26 @@ function transitionLabel(value: CaseTransition) {
     recovered: "Recovered",
   }[value];
 }
+function selectedMetricRows(run: RunView) {
+  return run.suite.questions
+    .map((question) => {
+      const value = metrics(run, question.id);
+      const primary = question.type === "score" ? "Pass rate" : "Accuracy";
+      const secondary =
+        question.type === "score"
+          ? "Mean absolute error"
+          : question.type === "choice"
+            ? "Multiclass Brier"
+            : "Brier error";
+      const secondaryValue =
+        question.type === "score" ? value.meanAbsoluteError : value.brier;
+      return `<tr><th scope="row"><strong>${esc(question.name)}</strong><small>${esc(question.type)}</small></th><td>${primary}<small>${percent(value.accuracy)}</small></td><td>${secondary}<small>${secondaryValue?.toFixed(3) ?? "—"}</small></td></tr>`;
+    })
+    .join("");
+}
+function selectedMetricsMarkup(run: RunView) {
+  return `<div class="comparison-section"><h3>Question metrics</h3><div class="table-wrap"><table class="metric-change-table selected-metric-table"><thead><tr><th>Question</th><th>Primary metric</th><th>Secondary metric</th></tr></thead><tbody>${selectedMetricRows(run)}</tbody></table></div></div>`;
+}
 function comparisonInspectorMarkup(run: RunView | null) {
   if (!run) return "";
   const summary = workspace.runs.find((item) => item.id === run.id);
@@ -179,10 +212,10 @@ function comparisonInspectorMarkup(run: RunView | null) {
   if (comparisonBaselineState === "error")
     return `${base}<div class="comparison-state error"><strong>Could not load the comparison baseline.</strong><span>${esc(comparisonBaselineError)}</span></div>`;
   if (comparisonBaselineState === "none" || !comparisonBaseline)
-    return `${base}<div class="comparison-state"><strong>First run on this exact case set</strong><span>There is no earlier comparable run, so Jevals is not showing deltas.</span></div>`;
+    return `${base}<div class="comparison-state"><strong>First run on this exact case set</strong><span>There is no earlier comparable run, so Jevals is not showing deltas.</span></div>${selectedMetricsMarkup(run)}`;
   const comparison = compareRuns(comparisonBaseline, run);
   if (!comparison.comparable)
-    return `${base}<div class="comparison-state"><strong>Not comparable</strong><span>${esc(comparison.reason)}</span></div>`;
+    return `${base}<div class="comparison-state"><strong>Not comparable</strong><span>${esc(comparison.reason)}</span></div>${selectedMetricsMarkup(run)}`;
   const beforeDate = new Date(comparisonBaseline.createdAt).toLocaleString();
   const metricRows = comparison.metrics
     .map((item) => {
@@ -487,7 +520,11 @@ function runHistoryMarkup(run: RunView | null) {
     run && question?.type === "noul"
       ? `${noulQualityGridMarkup(run)}${noulCaseInspectorMarkup(run)}`
       : '<div class="history-chart-scroll" tabindex="0" aria-label="Question quality trend. Use the run history table below for a text equivalent."><div id="quality-history-chart" class="history-chart"></div></div>';
-  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${loading ? " · Loading complete history…" : " · Complete history loaded"}</p></div></div><div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Case quality" : "Question quality"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Each question keeps its native metric; Jevals never combines unlike primitives into an overall score."}</p></div>${quality}<div class="history-after-diagnosis"><div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
+  const overview =
+    run && run.suite.questions.length > 1
+      ? '<section class="question-overview" aria-labelledby="question-overview-heading"><div class="quality-heading"><h3 id="question-overview-heading">All question trends</h3><p>Each lane keeps its primitive’s native primary metric. Jevals does not combine unlike questions into an overall score.</p></div><div class="history-chart-scroll" tabindex="0" aria-label="All question quality trends across saved runs. Use the run history table below for exact values."><div id="question-overview-chart" class="history-chart"></div></div></section>'
+      : "";
+  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${loading ? " · Loading complete history…" : " · Complete history loaded"}</p></div></div>${overview}<div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Selected question case quality" : "Selected question trend"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Inspect this question in detail using its native metric."}</p></div>${quality}<div class="history-after-diagnosis"><div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup()}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
 }
 function updateSaveState() {
   const archiveButton = document.querySelector<HTMLButtonElement>(
@@ -718,6 +755,7 @@ async function navigate(
     configured = list!.configured;
     active = runId;
     requestedTraceCase = nextTab === "results" ? traceCase : null;
+    clearTrace();
     if (previousEvaluation !== id) {
       selectedNoulCell = null;
       noulGridScrollLeft = 0;
@@ -1030,6 +1068,7 @@ async function selectHistoryRun(
     (item) => item.id === workspace.run?.id,
   )?.datasetKey;
   selectedNoulCell = cell;
+  clearTrace();
   resetComparison();
   try {
     if (!(await workspace.selectRun(runId))) return;
@@ -1077,7 +1116,6 @@ async function loadCompleteHistory() {
   if (
     !id ||
     tab !== "results" ||
-    requestedTraceCase !== null ||
     workspace.runCursor === null ||
     historyLoadingFor === id
   )
@@ -1162,8 +1200,7 @@ async function loadNoulQualityHistory() {
   const id = workspace.id;
   const run = workspace.run;
   const question = historyQuestion(run);
-  if (!id || !run || question?.type !== "noul" || requestedTraceCase !== null)
-    return;
+  if (!id || !run || question?.type !== "noul") return;
   const summary = workspace.runs.find((item) => item.id === run.id);
   if (!summary) return;
   const key = currentNoulQualityKey(run, question.id);
@@ -1202,6 +1239,9 @@ async function loadNoulQualityHistory() {
 }
 function mountHistorySurface() {
   if (tab !== "results" || !workspace.id) return;
+  const overview = document.querySelector<HTMLElement>(
+    "#question-overview-chart",
+  );
   const quality = document.querySelector<HTMLElement>("#quality-history-chart");
   const status = document.querySelector<HTMLElement>("#status-history-chart");
   const resources = document.querySelector<HTMLElement>(
@@ -1210,6 +1250,7 @@ function mountHistorySurface() {
   const question = historyQuestion(workspace.run);
   if (status && resources && workspace.runs.length)
     disposeHistoryCharts = mountRunHistoryCharts({
+      overview: overview ?? undefined,
       quality: quality ?? undefined,
       status,
       resources,
@@ -1231,6 +1272,7 @@ function mountHistorySurface() {
     .querySelector<HTMLSelectElement>("#history-question")
     ?.addEventListener("change", (event) => {
       selectedQuestion = (event.currentTarget as HTMLSelectElement).value;
+      clearTrace();
       selectedNoulCell = null;
       noulGridScrollLeft = 0;
       render();
@@ -1305,7 +1347,6 @@ function render() {
   if (q && (tab === "definition" || tab === "cases")) selectedQuestion = q.id;
   const c = workspace.suite.cases[workspace.selected];
   const expectation = q && c?.expectations?.[q.id];
-  traceRequest++;
   const originalRun = workspace.run;
   if (originalRun && tab === "results") {
     const questions = originalRun.suite.questions;
@@ -1328,7 +1369,7 @@ function render() {
  ${q ? `<label>Question to label<select id="case-question">${workspace.suite.questions!.map((item) => `<option value="${esc(item.id)}" ${item.id === q.id ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>` : '<p class="hint">Add questions in Definition to label your cases.</p>'}<div class="section-title"><h2>Cases <span>${workspace.suite.cases.length}</span></h2><button id="add" class="primary" aria-haspopup="dialog" aria-controls="authoring-dialog">Add case</button></div><nav class="case-list" aria-label="Evaluation cases">${workspace.suite.cases.map((item, i) => `<button class="case ${i === workspace.selected ? "selected" : ""}" data-index="${i}"><span>${esc(item.name)}</span><small>${q && item.expectations?.[q.id] ? esc(expectationLabel(q, item.expectations[q.id])) : "Needs expected answer"}</small></button>`).join("")}</nav>
  ${c ? `<div class="case-editor"><label>Case name<input data-case="name" value="${esc(c.name)}"></label><div id="state-panel">${caseStateEditor(c.state)}</div>${q ? `<label>Expected answer${q.type === "score" ? `<input data-case="expected" type="number" min="0" max="${q.criteria.length - 1}" step="any" value="${esc(expectation?.value)}"><span class="hint">${q.criteria.map((level, i) => `${i}: ${esc(level)}`).join(" · ")}</span>` : `<select data-case="expected">${expectationOptions(q, expectation)}</select>`}</label>${q.type === "score" ? `<label>Tolerance <span class="hint">Optional · default 0.5 levels</span><input data-case="tolerance" type="number" min="0" max="${q.criteria.length - 1}" step="0.1" value="${esc(expectation?.tolerance)}" ${!expectation ? "disabled" : ""}></label>` : ""}<label>Why this answer?<textarea data-case="rationale" rows="2" ${!expectation ? "disabled" : ""}>${esc(expectation?.rationale)}</textarea></label>` : ""}<button id="remove" class="danger">Remove case</button></div>` : `<p class="hint">No cases yet. Add a case to enter state and an expected answer.</p>`}</div></section>
  <section class="results">${historyMarkup}<div id="selected-run-results" class="results-panel"><div class="section-title"><h2>Selected run details</h2>${run ? `<a class="button" href="/api/runs/${run.id}/export" download>Export JSON</a>` : ""}</div>
- ${run ? `<label>Result question<select id="result-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === (run.suite.questions.find((x) => x.id === selectedQuestion)?.id ?? run.suite.questions[0]?.id) ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label><p class="hint">Correctness metrics apply to the selected question. Tokens, latency and cost cover the whole request.</p>` : ""}${!run ? `<div class="empty"><h3>Your first run starts here.</h3><p>${workspace.suite.cases.length ? "Review your cases and expected answers, then run the evaluation." : "Start with a question in Definition, then add examples in Cases."}</p><p>Noul judges yes/no; Choice selects an option; Score rates against ordered levels. Correctness comes from your answer key.</p></div>` : `<div class="run-caption"><strong>${esc(run.suite.name)}</strong><span>${new Date(run.createdAt).toLocaleString()} · ${runOutcomeMarkup(runOutcome(originalRun!))}</span></div>${runOutcome(originalRun!) === "partial" ? '<p class="run-outcome-note">Some answers failed. Valid answers are available below; this run cannot qualify as best.</p>' : runOutcome(originalRun!) === "failed" ? '<p class="run-outcome-note">No valid answers are available. Open a case trace to inspect the error.</p>' : ""}<dl class="summary"><div><dt>${resultQuestion?.type === "score" ? "Within tolerance" : "Correct"}</dt><dd>${m!.correct} / ${m!.total}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Pass rate" : "Accuracy"}</dt><dd>${m!.accuracy === null ? "Incomplete" : `${(m!.accuracy * 100).toFixed(0)}%`}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Mean absolute error ↓" : resultQuestion?.type === "choice" ? "Multiclass Brier ↓" : "Brier error ↓"}</dt><dd>${(resultQuestion?.type === "score" ? m!.meanAbsoluteError : m!.brier)?.toFixed(3) ?? "—"}</dd></div></dl><p class="run-meta">${m!.inputTokens} input / ${m!.outputTokens} output tokens · ${(m!.latencyMs / 1000).toFixed(2)}s summed request time · ${money(m!.cost)} estimated</p>${metricDetails(resultQuestion, m!)}<div class="table-wrap"><table><thead><tr>${resultHeaders(resultQuestion)}</tr></thead><tbody>${resultRows.map((row, i) => resultRow(row, i, resultQuestion)).join("")}</tbody></table></div><div id="trace"></div><details><summary>Saved question and cases</summary><pre>${esc(JSON.stringify(run.suite, null, 2))}</pre></details>`}
+ ${run ? `<label>Result question<select id="result-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === (run.suite.questions.find((x) => x.id === selectedQuestion)?.id ?? run.suite.questions[0]?.id) ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label><p class="hint">Correctness metrics apply to the selected question. Tokens, latency and cost cover the whole request.</p>` : ""}${!run ? `<div class="empty"><h3>Your first run starts here.</h3><p>${workspace.suite.cases.length ? "Review your cases and expected answers, then run the evaluation." : "Start with a question in Definition, then add examples in Cases."}</p><p>Noul judges yes/no; Choice selects an option; Score rates against ordered levels. Correctness comes from your answer key.</p></div>` : `<div class="run-caption"><strong>${esc(run.suite.name)}</strong><span>${new Date(run.createdAt).toLocaleString()} · ${runOutcomeMarkup(runOutcome(originalRun!))}</span></div>${runOutcome(originalRun!) === "partial" ? '<p class="run-outcome-note">Some answers failed. Valid answers are available below; this run cannot qualify as best.</p>' : runOutcome(originalRun!) === "failed" ? '<p class="run-outcome-note">No valid answers are available. Open a case trace to inspect the error.</p>' : ""}<dl class="summary"><div><dt>${resultQuestion?.type === "score" ? "Within tolerance" : "Correct"}</dt><dd>${m!.correct} / ${m!.total}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Pass rate" : "Accuracy"}</dt><dd>${m!.accuracy === null ? "Incomplete" : `${(m!.accuracy * 100).toFixed(0)}%`}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Mean absolute error ↓" : resultQuestion?.type === "choice" ? "Multiclass Brier ↓" : "Brier error ↓"}</dt><dd>${(resultQuestion?.type === "score" ? m!.meanAbsoluteError : m!.brier)?.toFixed(3) ?? "—"}</dd></div></dl><p class="run-meta">${m!.inputTokens} input / ${m!.outputTokens} output tokens · ${(m!.latencyMs / 1000).toFixed(2)}s summed request time · ${money(m!.cost)} estimated</p>${metricDetails(resultQuestion, m!)}<div class="table-wrap"><table><thead><tr>${resultHeaders(resultQuestion)}</tr></thead><tbody>${resultRows.map((row, i) => resultRow(row, i, resultQuestion)).join("")}</tbody></table></div><div id="trace">${traceMarkup(run.id, selectedQuestion)}</div><details><summary>Saved question and cases</summary><pre>${esc(JSON.stringify(run.suite, null, 2))}</pre></details>`}
  </div></section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
   bindNavigation();
   mountHistorySurface();
@@ -1577,6 +1618,7 @@ function render() {
     if (select)
       select.onchange = () => {
         selectedQuestion = select.value;
+        clearTrace();
         render();
         document.querySelector<HTMLSelectElement>(selector)?.focus();
       };
@@ -1764,8 +1806,13 @@ function render() {
           questionId = selectedQuestion,
           id = workspace.id;
         const version = ++traceRequest;
-        document.querySelector("#trace")!.innerHTML =
-          '<p role="status">Loading request trace…</p>';
+        traceView = {
+          runId,
+          questionId,
+          caseId: row.case.id,
+          markup: '<p role="status">Loading request trace…</p>',
+        };
+        document.querySelector("#trace")!.innerHTML = traceView.markup;
         try {
           const r = await api(
             `/api/runs/${encodeURIComponent(runId)}/traces/${encodeURIComponent(row.case.id)}`,
@@ -1777,13 +1824,25 @@ function render() {
             selectedQuestion !== questionId
           )
             return;
-          document.querySelector("#trace")!.innerHTML =
-            `<details open><summary>${esc(row.case.name)} · request trace</summary><p>${r.latencyMs.toFixed(0)}ms · ${money(r.cost)} estimated · ${esc(r.error ?? row.expected?.rationale)}</p><pre>${esc(JSON.stringify({ request: r.request, response: r.response, error: r.error, questionId, answer: row.answer }, null, 2))}</pre></details>`;
+          traceView = {
+            runId,
+            questionId,
+            caseId: row.case.id,
+            markup: `<details open><summary>${esc(row.case.name)} · request trace</summary><p>${r.latencyMs.toFixed(0)}ms · ${money(r.cost)} estimated · ${esc(r.error ?? row.expected?.rationale)}</p><pre>${esc(JSON.stringify({ request: r.request, response: r.response, error: r.error, questionId, answer: row.answer }, null, 2))}</pre></details>`,
+          };
+          const trace = document.querySelector<HTMLElement>("#trace");
+          if (trace) trace.innerHTML = traceView.markup;
         } catch (error) {
-          if (version === traceRequest && workspace.id === id)
-            document.querySelector("#trace")!.textContent = (
-              error as Error
-            ).message;
+          if (version === traceRequest && workspace.id === id) {
+            traceView = {
+              runId,
+              questionId,
+              caseId: row.case.id,
+              markup: `<p class="error">${esc((error as Error).message)}</p>`,
+            };
+            const trace = document.querySelector<HTMLElement>("#trace");
+            if (trace) trace.innerHTML = traceView.markup;
+          }
         }
       }),
   );

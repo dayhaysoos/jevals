@@ -1625,6 +1625,17 @@ try {
       document.querySelectorAll(".history-data [data-history-run]").length ===
       35,
   );
+  assert.equal(await p.locator("#question-overview-chart svg").count(), 1);
+  const overviewText = await p
+    .locator("#question-overview-chart")
+    .textContent();
+  assert.match(overviewText, /Support department · choice · accuracy/);
+  assert.match(overviewText, /Refund requested · noul · accuracy/);
+  assert.equal(
+    await p.getByText(/overall score/i).count(),
+    1,
+    "the mixed overview explicitly refuses a combined score",
+  );
   assert.equal(await p.locator("#quality-history-chart svg").count(), 1);
   assert.equal(await p.locator("#status-history-chart svg").count(), 1);
   assert.equal(await p.locator("#history-run-picker").count(), 1);
@@ -1802,6 +1813,11 @@ try {
   await p.setViewportSize({ width: 390, height: 844 });
   await p.locator("#history-run-picker").selectOption(historyIds[0]);
   await p.waitForURL(`**/results?run=${historyIds[0]}`);
+  assert.match(
+    await p.locator("#run-inspector").innerText(),
+    /First run on this exact case set[\s\S]*Question metrics[\s\S]*Accuracy[\s\S]*Brier error/,
+    "a run without a baseline still exposes its native question metrics",
+  );
   await p
     .locator('.quality-cell.strong [data-quality-run="history-00"]')
     .click();
@@ -1824,6 +1840,18 @@ try {
     1,
     "the diagnosis trace action loads one raw trace",
   );
+  await p.reload();
+  await p.waitForSelector("#trace pre");
+  await p.waitForFunction(
+    () =>
+      document.querySelectorAll(".history-data [data-history-run]").length ===
+      35,
+  );
+  assert.match(
+    await p.locator("#trace pre").innerText(),
+    /lazy-request-0/,
+    "a deep-linked trace remains open while complete history loads",
+  );
   await p.locator("#result-question").selectOption("department");
   assert.equal(await p.locator(".choice-distribution").count(), 1);
   assert.match(
@@ -1836,7 +1864,11 @@ try {
       35,
   );
   assert.equal(await p.locator("#load-older-runs").count(), 0);
-  assert.equal(traceFetches, 1, "loading history does not re-fetch traces");
+  assert.equal(
+    traceFetches,
+    2,
+    "the page reload fetches the deep-linked trace once; history loading does not re-fetch it",
+  );
   const historyExport = await call("export_run", { runId: historyIds[0] });
   assert.deepEqual(
     historyExport.run,

@@ -1,4 +1,5 @@
 import { metrics } from "./questions.js";
+import { orderedRunSummaries } from "./run-history.js";
 import type { Answer, Question, RunSummary, RunView } from "./types.js";
 
 export type ChangeKind =
@@ -231,9 +232,7 @@ export function previousComparableRun(
   runs: RunSummary[],
   selectedId: string,
 ): RunSummary | undefined {
-  const ordered = [...runs].sort(
-    (a, b) => a.sequence - b.sequence || a.id.localeCompare(b.id),
-  );
+  const ordered = orderedRunSummaries(runs);
   const index = ordered.findIndex((run) => run.id === selectedId);
   if (index < 0) return undefined;
   const selected = ordered[index];
