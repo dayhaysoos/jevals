@@ -257,13 +257,13 @@ export function compareRuns(before: RunView, after: RunView): RunComparison {
   const caseChanges: CaseChange[] = [];
   for (const question of after.suite.questions) {
     const oldQuestion = priorQuestions.get(question.id);
-    if (!oldQuestion || oldQuestion.type !== question.type) continue;
-    const oldMetric = metrics(before, question.id);
+    const comparableQuestion = oldQuestion?.type === question.type;
+    const oldMetric = comparableQuestion ? metrics(before, question.id) : null;
     const newMetric = metrics(after, question.id);
     const score = question.type === "score";
     const secondaryBefore = score
-      ? oldMetric.meanAbsoluteError
-      : oldMetric.brier;
+      ? (oldMetric?.meanAbsoluteError ?? null)
+      : (oldMetric?.brier ?? null);
     const secondaryAfter = score
       ? newMetric.meanAbsoluteError
       : newMetric.brier;
@@ -272,13 +272,19 @@ export function compareRuns(before: RunView, after: RunView): RunComparison {
       questionName: question.name,
       type: question.type,
       primaryLabel: score ? "Pass rate" : "Accuracy",
-      primaryBefore: oldMetric.accuracy,
+      primaryBefore: oldMetric?.accuracy ?? null,
       primaryAfter: newMetric.accuracy,
       primaryDelta:
-        oldMetric.accuracy === null || newMetric.accuracy === null
+        oldMetric?.accuracy === null ||
+        oldMetric?.accuracy === undefined ||
+        newMetric.accuracy === null
           ? null
           : newMetric.accuracy - oldMetric.accuracy,
-      secondaryLabel: score ? "Mean absolute error" : "Brier error",
+      secondaryLabel: score
+        ? "Mean absolute error"
+        : question.type === "choice"
+          ? "Multiclass Brier"
+          : "Brier error",
       secondaryBefore,
       secondaryAfter,
       secondaryDelta:
@@ -286,6 +292,7 @@ export function compareRuns(before: RunView, after: RunView): RunComparison {
           ? null
           : secondaryAfter - secondaryBefore,
     });
+    if (!comparableQuestion) continue;
     for (const currentCase of after.suite.cases) {
       const previousCase = before.suite.cases.find(
         (item) => item.id === currentCase.id,

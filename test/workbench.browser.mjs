@@ -1602,6 +1602,21 @@ try {
     if (new URL(request.url()).pathname.includes("/traces/")) traceFetches++;
   };
   p.on("request", traceCounter);
+  let historyPageAttempts = 0;
+  const historyPageMatcher = (uri) =>
+    uri.pathname === `/api/evaluations/${historyEval.id}/runs`;
+  await p.route(historyPageMatcher, async (route) => {
+    historyPageAttempts++;
+    if (historyPageAttempts === 1) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Temporary history failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
   await call("open_evaluation", {
     evaluationId: historyEval.id,
     tab: "results",
@@ -1620,11 +1635,24 @@ try {
   );
   await p.locator("#result-question").selectOption("department");
   assert.equal(traceFetches, 0);
+  await p.waitForSelector("#retry-history");
+  await p.waitForTimeout(100);
+  assert.equal(
+    historyPageAttempts,
+    1,
+    "history failures pause automatic loading instead of retrying in a loop",
+  );
+  assert.match(
+    await p.locator("#history-load-status").innerText(),
+    /Could not load complete history/,
+  );
+  await p.locator("#retry-history").click();
   await p.waitForFunction(
     () =>
       document.querySelectorAll(".history-data [data-history-run]").length ===
       35,
   );
+  await p.unroute(historyPageMatcher);
   assert.equal(await p.locator("#question-overview-chart svg").count(), 1);
   assert.ok(
     (await p.locator("#question-overview-chart a[data-history-run]").count()) >
@@ -1640,6 +1668,25 @@ try {
     await p.getByText(/overall score/i).count(),
     1,
     "the mixed overview explicitly refuses a combined score",
+  );
+  const keyboardPoint = p
+    .locator(`#question-overview-chart a[data-history-run="${historyIds[33]}"]`)
+    .first();
+  const keyboardPointLabel = await keyboardPoint.getAttribute("aria-label");
+  await keyboardPoint.focus();
+  await keyboardPoint.press("Enter");
+  await p.waitForURL(`**/results?run=${historyIds[33]}`);
+  assert.equal(
+    await p.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+    keyboardPointLabel,
+    "keyboard selection restores focus to the same chart point",
+  );
+  await p.locator("#history-run-picker").selectOption(historyIds.at(-1));
+  await p.waitForURL(`**/results?run=${historyIds.at(-1)}`);
+  assert.equal(
+    await p.evaluate(() => document.activeElement?.id),
+    "history-run-picker",
+    "run-picker selection restores focus after rerender",
   );
   assert.equal(await p.locator("#quality-history-chart svg").count(), 1);
   assert.equal(await p.locator("#status-history-chart svg").count(), 1);
@@ -1795,7 +1842,7 @@ try {
     await p
       .locator('#case-diagnosis a:has-text("View request trace")')
       .getAttribute("href"),
-    new RegExp(`results\\?run=${historyIds[2]}&trace=`),
+    new RegExp(`results\\?run=${historyIds[2]}&trace=.*&question=refund`),
   );
   assert.equal(await p.locator("[data-quality-nav-run]").count(), 2);
   assert.deepEqual(
@@ -1856,6 +1903,11 @@ try {
     await p.locator("#trace pre").innerText(),
     /lazy-request-0/,
     "a deep-linked trace remains open while complete history loads",
+  );
+  assert.equal(await p.locator("#result-question").inputValue(), "refund");
+  assert.match(
+    await p.locator("#trace pre").innerText(),
+    /"questionId": "refund"/,
   );
   await p.locator("#result-question").selectOption("department");
   assert.equal(await p.locator(".choice-distribution").count(), 1);

@@ -41,14 +41,17 @@ function segments(runs: RunSummary[]) {
   return result;
 }
 
-function questionRows(runs: RunSummary[], questionId?: string) {
+export function historyQuestionRows(runs: RunSummary[], questionId?: string) {
   const segment = segments(runs);
   const questions = new Map<
     string,
-    { id: string; name: string; type: string }
+    { key: string; id: string; name: string; type: string }
   >();
   for (const run of runs)
-    for (const question of run.questions) questions.set(question.id, question);
+    for (const question of run.questions) {
+      const key = `${question.id}:${question.type}`;
+      questions.set(key, { ...question, key });
+    }
   const lanes = [...questions.values()]
     .filter((question) => !questionId || question.id === questionId)
     .map((question) => ({
@@ -61,7 +64,15 @@ function questionRows(runs: RunSummary[], questionId?: string) {
     for (const datasetKey of datasets) {
       const winner = rankRuns(
         runs
-          .filter((run) => run.questionMetrics[question.id])
+          .filter(
+            (run) =>
+              run.questionMetrics[question.id] &&
+              run.questions.some(
+                (candidate) =>
+                  candidate.id === question.id &&
+                  candidate.type === question.type,
+              ),
+          )
           .map((run) => ({
             run,
             outcome: run.outcome,
@@ -69,27 +80,36 @@ function questionRows(runs: RunSummary[], questionId?: string) {
           })),
         datasetKey,
       );
-      if (winner) best.add(`${question.id}:${winner.id}`);
+      if (winner) best.add(`${question.key}:${winner.id}`);
     }
   }
   const rows: HistoryDatum[] = [];
-  runs.forEach((run, index) => {
-    for (const question of lanes) {
+  for (const question of lanes) {
+    let epoch = 0;
+    let previousMatchingIndex = -2;
+    runs.forEach((run, index) => {
+      const matchesType = run.questions.some(
+        (candidate) =>
+          candidate.id === question.id && candidate.type === question.type,
+      );
+      if (!matchesType) return;
       const value = run.questionMetrics[question.id]?.accuracy;
-      if (value === null || value === undefined) continue;
+      if (value === null || value === undefined) return;
+      if (previousMatchingIndex !== index - 1) epoch++;
+      previousMatchingIndex = index;
       rows.push({
         run,
         runId: run.id,
         index: index + 1,
         lane: question.lane,
         value,
-        segment: `${question.id}:${segment.get(run.id)}`,
-        best: best.has(`${question.id}:${run.id}`),
+        segment: `${question.key}:${segment.get(run.id)}:${epoch}`,
+        best: best.has(`${question.key}:${run.id}`),
         partial: run.outcome !== "complete",
         label: `${question.name}: ${Math.round(value * 100)}% · run ${index + 1} · ${new Date(run.createdAt).toLocaleString()} · ${run.outcome}`,
       });
-    }
-  });
+    });
+  }
   return { rows, lanes: lanes.map((question) => question.lane) };
 }
 
@@ -166,15 +186,19 @@ export interface RunHistoryChartOptions {
   evaluationId: string;
   questionId?: string;
   resourceMetric: ResourceMetric;
-  onSelect: (runId: string) => void;
+  onSelect: (
+    runId: string,
+    source: "overview" | "quality",
+    ariaLabel: string,
+  ) => void;
 }
 
 /** Owns Plot rendering and resize behavior; application selection stays outside. */
 export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
   const runs = orderedRunSummaries(options.runs);
   const byId = new Map(runs.map((run) => [run.id, run]));
-  const selectedQuestion = questionRows(runs, options.questionId);
-  const overviewQuestions = questionRows(runs);
+  const selectedQuestion = historyQuestionRows(runs, options.questionId);
+  const overviewQuestions = historyQuestionRows(runs);
   const markers = changeMarkers(runs);
   const segment = segments(runs);
   const render = () => {
@@ -189,7 +213,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       `/evaluations/${encodeURIComponent(options.evaluationId)}/results?run=${encodeURIComponent(runId)}`;
     const qualityPlot = (
       container: HTMLElement | undefined,
-      data: ReturnType<typeof questionRows>,
+      data: ReturnType<typeof historyQuestionRows>,
     ) => {
       if (!container) return;
       const complete = data.rows.filter((row) => !row.partial);
@@ -423,7 +447,11 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       ).searchParams.get("run");
     if (!runId) return;
     event.preventDefault();
-    options.onSelect(runId);
+    options.onSelect(
+      runId,
+      options.overview?.contains(link) ? "overview" : "quality",
+      link.getAttribute("aria-label") ?? "",
+    );
   };
   options.overview?.addEventListener("click", click);
   options.quality?.addEventListener("click", click);

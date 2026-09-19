@@ -18,7 +18,7 @@ function criteria(question: Question) {
 export function definitionFingerprint(suite: Suite): RunDefinitionFingerprint {
   const ordered = [...suite.questions].sort((a, b) => a.id.localeCompare(b.id));
   return {
-    membership: digest(ordered.map(({ id, type }) => ({ id, type }))),
+    membership: digest(ordered.map(({ id }) => id)),
     questions: Object.fromEntries(
       ordered.map((question) => [
         question.id,

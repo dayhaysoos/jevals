@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compareRuns, previousComparableRun } from "../src/run-comparison.js";
+import { definitionFingerprint } from "../src/run-definition.js";
+import { historyQuestionRows } from "../src/run-history-chart.js";
 import { runHistoryChanges } from "../src/run-history.js";
 import type { Answer, RunSummary, RunView, Suite } from "../src/types.js";
 
@@ -116,6 +118,99 @@ test("mixed comparisons use correctness for Noul and absolute error for Score", 
   assert.equal(result.resources!.delta.totalTokens, 0);
 });
 
+test("new and primitive-changed questions keep selected metrics without deltas", () => {
+  const before = view("1", {
+    one: { refund: noul(0.9, true), severity: score(2, true) },
+    two: { refund: noul(0.1, true), severity: score(0, true) },
+  });
+  const after = structuredClone(before);
+  after.id = "2";
+  after.suite.questions.push({
+    id: "department",
+    name: "Department",
+    type: "choice",
+    instructions: "Choose a department",
+    criteria: { returns: "Returns", billing: "Billing" },
+  });
+  for (const [index, result] of after.results.entries()) {
+    result.case.expectations.department = {
+      value: index === 0 ? "returns" : "billing",
+      rationale: "Reviewed",
+    };
+    result.answers.department = {
+      type: "choice",
+      choice: index === 0 ? "returns" : "billing",
+      confidence: 0.8,
+      probabilities:
+        index === 0
+          ? { returns: 0.8, billing: 0.2 }
+          : { returns: 0.2, billing: 0.8 },
+      correct: true,
+      error: null,
+    };
+  }
+  const added = compareRuns(before, after).metrics.find(
+    (item) => item.questionId === "department",
+  )!;
+  assert.equal(added.primaryBefore, null);
+  assert.equal(added.primaryAfter, 1);
+  assert.equal(added.primaryDelta, null);
+  assert.equal(added.secondaryLabel, "Multiclass Brier");
+
+  const changed = structuredClone(after);
+  changed.suite.questions[0] = {
+    id: "refund",
+    name: "Refund",
+    type: "score",
+    instructions: "Score refund likelihood",
+    criteria: ["No", "Yes"],
+  };
+  for (const result of changed.results)
+    result.answers.refund = {
+      type: "score",
+      score: 1,
+      confidence: 1,
+      probabilities: { "0": 0, "1": 1 },
+      correct: true,
+      error: null,
+    };
+  const changedMetric = compareRuns(after, changed).metrics.find(
+    (item) => item.questionId === "refund",
+  )!;
+  assert.equal(changedMetric.primaryBefore, null);
+  assert.equal(changedMetric.primaryAfter, 1);
+  assert.equal(changedMetric.primaryDelta, null);
+});
+
+test("primitive changes do not masquerade as question membership changes", () => {
+  const beforeSuite = structuredClone(suite);
+  const afterSuite = structuredClone(suite);
+  afterSuite.questions[0] = {
+    id: "refund",
+    name: "Refund",
+    type: "score",
+    instructions: "Score refund likelihood",
+    criteria: ["No", "Yes"],
+  };
+  const before = summary("before-type", 1, "same");
+  const after = summary("after-type", 2, "same");
+  before.definition = definitionFingerprint(beforeSuite);
+  after.definition = definitionFingerprint(afterSuite);
+  before.questions = beforeSuite.questions.map(({ id, name, type }) => ({
+    id,
+    name,
+    type,
+  }));
+  after.questions = afterSuite.questions.map(({ id, name, type }) => ({
+    id,
+    name,
+    type,
+  }));
+  assert.deepEqual(runHistoryChanges(before, after).labels, [
+    "Refund: primitive changed",
+  ]);
+});
+
 test("errors remain distinct from quality transitions", () => {
   const failed: Answer = {
     type: "noul",
@@ -215,4 +310,26 @@ test("chart and textual history share dataset and definition change labels", () 
     datasetChanged: true,
     labels: ["Case set changed", "Model changed", "Question set changed"],
   });
+});
+
+test("history lanes split primitive changes instead of relabeling old metrics", () => {
+  const before = summary("before", 1, "same");
+  before.questions = [{ id: "quality", name: "Quality", type: "noul" }];
+  before.questionMetrics.quality = { ...before.metrics, accuracy: 0.75 };
+  const after = summary("after", 2, "same");
+  after.questions = [{ id: "quality", name: "Quality", type: "score" }];
+  after.questionMetrics.quality = { ...after.metrics, accuracy: 0.5 };
+
+  const history = historyQuestionRows([before, after]);
+  assert.deepEqual(history.lanes, [
+    "Quality · noul · accuracy",
+    "Quality · score · pass rate",
+  ]);
+  assert.deepEqual(
+    history.rows.map((row) => [row.runId, row.lane, row.value]),
+    [
+      ["before", "Quality · noul · accuracy", 0.75],
+      ["after", "Quality · score · pass rate", 0.5],
+    ],
+  );
 });

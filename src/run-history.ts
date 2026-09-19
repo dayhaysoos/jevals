@@ -33,8 +33,10 @@ export function runHistoryChanges(
     if (!oldQuestion || !newQuestion) continue;
     const name =
       after.questions.find((question) => question.id === id)?.name ?? id;
-    if (oldQuestion.type !== newQuestion.type)
+    if (oldQuestion.type !== newQuestion.type) {
       labels.push(`${name}: primitive changed`);
+      continue;
+    }
     if (oldQuestion.name !== newQuestion.name)
       labels.push(`${name}: name changed`);
     if (oldQuestion.instructions !== newQuestion.instructions)
