@@ -1,7 +1,7 @@
 # Run history analysis scope
 
 Status: approved and implemented
-Branch: `feature/run-history-comparison`  
+Branch: `feature/run-history-comparison`
 Research: [run-comparison-research.md](./run-comparison-research.md)
 
 ## Product decision
