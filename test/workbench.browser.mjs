@@ -1626,6 +1626,11 @@ try {
       35,
   );
   assert.equal(await p.locator("#question-overview-chart svg").count(), 1);
+  assert.ok(
+    (await p.locator("#question-overview-chart a[data-history-run]").count()) >
+      0,
+    "overview points use the same in-page run selection interaction",
+  );
   const overviewText = await p
     .locator("#question-overview-chart")
     .textContent();

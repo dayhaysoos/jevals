@@ -407,6 +407,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       ],
     });
     options.resources.replaceChildren(resource);
+    if (options.overview) decorateLinks(options.overview, byId);
     if (options.quality) decorateLinks(options.quality, byId);
     decorateLinks(options.status, byId);
     decorateLinks(options.resources, byId);
@@ -424,14 +425,16 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
     event.preventDefault();
     options.onSelect(runId);
   };
+  options.overview?.addEventListener("click", click);
   options.quality?.addEventListener("click", click);
   options.status.addEventListener("click", click);
   options.resources.addEventListener("click", click);
   render();
   const observer = new ResizeObserver(() => render());
-  observer.observe(options.quality ?? options.resources);
+  observer.observe(options.overview ?? options.quality ?? options.resources);
   return () => {
     observer.disconnect();
+    options.overview?.removeEventListener("click", click);
     options.quality?.removeEventListener("click", click);
     options.status.removeEventListener("click", click);
     options.resources.removeEventListener("click", click);
