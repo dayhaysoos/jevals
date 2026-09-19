@@ -1718,6 +1718,10 @@ try {
     new RegExp(`results\\?run=${historyIds[2]}&trace=`),
   );
   assert.equal(await p.locator("[data-quality-nav-run]").count(), 2);
+  assert.deepEqual(
+    await p.locator("[data-quality-nav-run]").allTextContents(),
+    ["Previous flagged result", "Next flagged result"],
+  );
   assert.equal(await p.locator("#status-history-chart svg").count(), 1);
   assert.equal(await p.locator("#resource-history-chart svg").count(), 1);
   assert.equal(traceFetches, 0, "Noul history stays trace-free");
