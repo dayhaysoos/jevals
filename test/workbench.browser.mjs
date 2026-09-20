@@ -1562,7 +1562,21 @@ try {
   assert.equal(
     await p.locator("#question-overview-chart svg").count(),
     1,
-    "a single Noul keeps its primary-metric trend above the case grid",
+    "a single Noul keeps its primary-metric trend available",
+  );
+  assert.equal(
+    await p.evaluate(() => {
+      const grid = document.querySelector(".noul-quality-grid");
+      const overview = document.querySelector(".question-overview");
+      return Boolean(
+        grid &&
+        overview &&
+        grid.compareDocumentPosition(overview) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    }),
+    true,
+    "Noul case quality precedes the supporting question trends",
   );
   assert.match(
     await p.locator(".history-legend").innerText(),
