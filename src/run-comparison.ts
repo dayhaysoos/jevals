@@ -1,25 +1,20 @@
 import { metrics } from "./questions.js";
 import { orderedRunSummaries } from "./run-history.js";
+import {
+  questionDefinitionChanges,
+  type QuestionDefinitionChange,
+} from "./question-definition.js";
 import type { Answer, Question, RunSummary, RunView } from "./types.js";
 
-export type ChangeKind =
-  | "model"
-  | "membership"
-  | "name"
-  | "type"
-  | "instructions"
-  | "criteria"
-  | "options"
-  | "rubric"
-  | "threshold";
-
-export interface DefinitionChange {
-  kind: ChangeKind;
-  label: string;
-  questionId?: string;
-  before?: string;
-  after?: string;
-}
+export type DefinitionChange =
+  | QuestionDefinitionChange
+  | {
+      kind: "model";
+      label: string;
+      questionId?: undefined;
+      before: string;
+      after: string;
+    };
 
 export type CaseTransition =
   "improved" | "regressed" | "unchanged" | "newly-errored" | "recovered";
@@ -69,139 +64,18 @@ export interface RunComparison {
   } | null;
 }
 
-function stringify(value: unknown) {
-  if (Array.isArray(value)) return value.join(" · ");
-  if (value && typeof value === "object")
-    return Object.entries(value)
-      .map(([key, item]) => `${key}: ${item}`)
-      .join(" · ");
-  return String(value);
-}
-
-function choiceLabels(question: Extract<Question, { type: "choice" }>) {
-  return Object.keys(question.criteria).sort();
-}
-
-function choiceDescriptions(
-  question: Extract<Question, { type: "choice" }>,
-  labelsChanged: boolean,
-) {
-  const labels = choiceLabels(question);
-  return labelsChanged
-    ? Object.values(question.criteria).sort()
-    : labels.map((label) => question.criteria[label]);
-}
-
 function definitionChanges(before: RunView, after: RunView) {
-  const changes: DefinitionChange[] = [];
+  const changes: DefinitionChange[] = questionDefinitionChanges(
+    before.suite,
+    after.suite,
+  );
   if (before.suite.model !== after.suite.model)
-    changes.push({
+    changes.unshift({
       kind: "model",
       label: "Model changed",
       before: before.suite.model,
       after: after.suite.model,
     });
-  const previous = new Map(before.suite.questions.map((q) => [q.id, q]));
-  const current = new Map(after.suite.questions.map((q) => [q.id, q]));
-  const added = after.suite.questions.filter((q) => !previous.has(q.id));
-  const removed = before.suite.questions.filter((q) => !current.has(q.id));
-  if (added.length || removed.length)
-    changes.push({
-      kind: "membership",
-      label: "Question set changed",
-      before: removed.length
-        ? `Removed ${removed.map((q) => q.name).join(", ")}`
-        : undefined,
-      after: added.length
-        ? `Added ${added.map((q) => q.name).join(", ")}`
-        : undefined,
-    });
-  for (const question of after.suite.questions) {
-    const old = previous.get(question.id);
-    if (!old) continue;
-    if (old.name !== question.name)
-      changes.push({
-        kind: "name",
-        label: `${question.name}: name changed`,
-        questionId: question.id,
-        before: old.name,
-        after: question.name,
-      });
-    if (old.type !== question.type) {
-      changes.push({
-        kind: "type",
-        label: `${question.name}: primitive changed`,
-        questionId: question.id,
-        before: old.type,
-        after: question.type,
-      });
-      continue;
-    }
-    if (old.instructions !== question.instructions)
-      changes.push({
-        kind: "instructions",
-        label: `${question.name}: instructions changed`,
-        questionId: question.id,
-        before: old.instructions,
-        after: question.instructions,
-      });
-    if (old.type === "choice" && question.type === "choice") {
-      const oldLabels = choiceLabels(old);
-      const newLabels = choiceLabels(question);
-      const labelsChanged =
-        JSON.stringify(oldLabels) !== JSON.stringify(newLabels);
-      if (labelsChanged)
-        changes.push({
-          kind: "options",
-          label: `${question.name}: option labels changed`,
-          questionId: question.id,
-          before: oldLabels.join(" · "),
-          after: newLabels.join(" · "),
-        });
-      const oldDescriptions = choiceDescriptions(old, labelsChanged);
-      const newDescriptions = choiceDescriptions(question, labelsChanged);
-      if (JSON.stringify(oldDescriptions) !== JSON.stringify(newDescriptions))
-        changes.push({
-          kind: "criteria",
-          label: `${question.name}: option descriptions changed`,
-          questionId: question.id,
-          before: stringify(oldDescriptions),
-          after: stringify(newDescriptions),
-        });
-    } else if (old.type === "score" && question.type === "score") {
-      if (JSON.stringify(old.criteria) !== JSON.stringify(question.criteria))
-        changes.push({
-          kind: "rubric",
-          label: `${question.name}: rubric changed`,
-          questionId: question.id,
-          before: stringify(old.criteria),
-          after: stringify(question.criteria),
-        });
-    } else if (
-      old.type === "noul" &&
-      question.type === "noul" &&
-      (old.yes !== question.yes || old.no !== question.no)
-    )
-      changes.push({
-        kind: "criteria",
-        label: `${question.name}: criteria changed`,
-        questionId: question.id,
-        before: stringify({ yes: old.yes, no: old.no }),
-        after: stringify({ yes: question.yes, no: question.no }),
-      });
-    if (
-      old.type === "noul" &&
-      question.type === "noul" &&
-      old.threshold !== question.threshold
-    )
-      changes.push({
-        kind: "threshold",
-        label: `${question.name}: threshold changed`,
-        questionId: question.id,
-        before: String(old.threshold),
-        after: String(question.threshold),
-      });
-  }
   return changes;
 }
 

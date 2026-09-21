@@ -184,7 +184,7 @@ export class RunExecutor {
             request,
             response,
             error: Object.values(answers).some((a) => a.error)
-              ? "One or more question answers are invalid."
+              ? "One or more primitive answers are invalid."
               : null,
             inputTokens: input,
             outputTokens: output,

@@ -1,7 +1,7 @@
 import type { Suite, Question } from "./types.js";
 import { validateSuite } from "./questions.js";
 
-/** Shared authoring transaction: either question edits and answer invalidation commit together,
+/** Shared authoring transaction: either primitive edits and answer invalidation commit together,
  * or an invalid draft leaves the caller's suite untouched. Saved Run snapshots are never edited. */
 export function replaceQuestions(
   suite: Suite,
@@ -34,10 +34,10 @@ export function replaceQuestions(
         delete c.expectations[before.id];
     }
   }
-  // Question authoring must not reject unrelated, temporarily incomplete form fields.
+  // Primitive authoring must not reject unrelated, temporarily incomplete form fields.
   const valid = validateSuite({
-    name: "Question authoring",
-    model: "Question authoring",
+    name: "Primitive authoring",
+    model: "Primitive authoring",
     questions: next.questions,
     cases: next.cases.map((c) => ({
       id: c.id,
@@ -60,7 +60,7 @@ export function upsertQuestion(suite: Suite, question: Question): void {
 }
 export function removeQuestion(suite: Suite, id: string): void {
   if (!suite.questions.some((q) => q.id === id))
-    throw Error("Question not found.");
+    throw Error("Primitive not found.");
   replaceQuestions(
     suite,
     suite.questions.filter((q) => q.id !== id),
@@ -74,7 +74,7 @@ export function editQuestion(
 ): void {
   const next = structuredClone(suite.questions),
     q = next.find((q) => q.id === id);
-  if (!q) throw Error("Question not found.");
+  if (!q) throw Error("Primitive not found.");
   edit(q);
   replaceQuestions(suite, next, structural ? [id] : []);
 }

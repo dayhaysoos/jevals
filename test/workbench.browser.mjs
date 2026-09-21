@@ -487,11 +487,30 @@ try {
     await p.locator("#jeval-description").textContent(),
     "Checks the intended behavior.\nIncludes <literal text> and edge cases.",
   );
-  await p.getByRole("button", { name: "Add question", exact: true }).click();
+  await p.getByRole("button", { name: "Add primitive", exact: true }).click();
+  assert.equal(
+    await p.locator("#authoring-title").innerText(),
+    "Add primitive",
+  );
+  assert.equal(
+    await p.locator("#primitive-instructions-help").innerText(),
+    "Ask a yes/no question or state something Jev should judge.",
+  );
   assert.equal(
     await p.locator('#authoring-dialog [name="type"] option').count(),
     3,
   );
+  await p.locator('#authoring-dialog [name="type"]').selectOption("choice");
+  assert.equal(
+    await p.locator("#primitive-instructions-help").innerText(),
+    "Tell Jev what it should classify or choose.",
+  );
+  await p.locator('#authoring-dialog [name="type"]').selectOption("score");
+  assert.equal(
+    await p.locator("#primitive-instructions-help").innerText(),
+    "Tell Jev what it should rate against the ordered levels.",
+  );
+  await p.locator('#authoring-dialog [name="type"]').selectOption("noul");
   await p.locator('#authoring-dialog [name="name"]').fill("Membership");
   await p
     .locator('#authoring-dialog [name="instructions"]')
@@ -544,7 +563,7 @@ try {
   const beforeRequests = requests.length;
   const incomplete = await call("run_evaluation", { evaluationId: created.id });
   assert.equal(incomplete.isError, true);
-  assert.match(incomplete.error, /expected answer for every question/);
+  assert.match(incomplete.error, /expected answer for every primitive/);
   assert.equal(requests.length, beforeRequests);
   const multiCase = collection.suite.cases[0];
   collection = await call("upsert_evaluation_case", {
@@ -775,7 +794,7 @@ try {
   await p.screenshot({ path: "/tmp/jevals-sidebar-play.png", fullPage: true });
   await sidebarPlay.click();
   await p.waitForURL(`**/results?run=*`);
-  await p.waitForSelector('.run-caption [data-run-outcome="complete"]');
+  await p.waitForSelector('.primary-results [data-run-outcome="complete"]');
   assert.equal(
     requests.length - beforeSidebarRun,
     1,
@@ -930,9 +949,11 @@ try {
   await p.goto(
     `${url}/evaluations/${outcomeEval.id}/results?run=${partial.run.id}`,
   );
-  await p.waitForSelector('.run-caption [data-run-outcome="partial"]');
+  await p.waitForSelector('.primary-results [data-run-outcome="partial"]');
   assert.equal(
-    await p.locator('.run-caption [data-run-outcome="partial"] svg').count(),
+    await p
+      .locator('.primary-results [data-run-outcome="partial"] svg')
+      .count(),
     1,
   );
   assert.match(
@@ -986,9 +1007,9 @@ try {
   await p.goto(
     `${url}/evaluations/${outcomeEval.id}/results?run=${failed.run.id}`,
   );
-  await p.waitForSelector('.run-caption [data-run-outcome="failed"]');
+  await p.waitForSelector('.primary-results [data-run-outcome="failed"]');
   assert.equal(
-    await p.locator('.run-caption [data-run-outcome="failed"] svg').count(),
+    await p.locator('.primary-results [data-run-outcome="failed"] svg').count(),
     1,
   );
   assert.match(
@@ -1189,6 +1210,15 @@ try {
   let mixed = await call("create_evaluation", {
     name: "Support triage — mixed primitives",
     description: "Route support tickets and check refund requests together.",
+    stateSchema: [
+      {
+        key: "message",
+        label: "Support message",
+        type: "long-text",
+        required: true,
+        defaultValue: "",
+      },
+    ],
     questions: [
       {
         id: "department",
@@ -1226,6 +1256,40 @@ try {
   assert.ok(mixed.id);
   assert.equal("instructions" in mixed.suite, false);
   await call("open_evaluation", { evaluationId: mixed.id, tab: "definition" });
+  const questionInput = p.locator('[data-question="instructions"]');
+  const originalInstructions = await questionInput.inputValue();
+  await questionInput.fill(
+    "Route `message` to `returns`; ignore `missing_field`.",
+  );
+  assert.deepEqual(await p.locator("[data-reference-kind]").allTextContents(), [
+    "messageSupport message",
+    "returnsChoice option",
+    "missing_fieldNot found in state or options",
+  ]);
+  await questionInput.fill(
+    Array.from(
+      { length: 10 },
+      (_, index) => `Instruction line ${index + 1}`,
+    ).join("\n"),
+  );
+  assert.equal(
+    await questionInput.evaluate(
+      (element) => element.scrollHeight <= element.clientHeight + 1,
+    ),
+    true,
+    "Question input grows to show multiline instructions without scrolling",
+  );
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForFunction(
+    () => {
+      const element = document.querySelector('[data-question="instructions"]');
+      return element.scrollHeight <= element.clientHeight + 1;
+    },
+    undefined,
+    { timeout: 2_000 },
+  );
+  await p.setViewportSize({ width: 1440, height: 950 });
+  await questionInput.fill(originalInstructions);
   await p.locator('[data-choice-label="returns"]').fill("returns_renamed");
   await p.locator('[data-question="instructions"]').click();
   await p.waitForSelector('[data-choice-label="returns_renamed"]');
@@ -1275,7 +1339,7 @@ try {
     .getByRole("button", { name: "Remove option option_1", exact: true })
     .click();
   assert.equal(await p.locator("[data-choice-label]").count(), 3);
-  await p.getByRole("button", { name: "Add question", exact: true }).click();
+  await p.getByRole("button", { name: "Add primitive", exact: true }).click();
   await p.locator('#authoring-dialog [name="type"]').selectOption("choice");
   await p.locator('#authoring-dialog [name="name"]').fill("Another choice");
   await p
@@ -1301,7 +1365,9 @@ try {
   await p.locator('#authoring-dialog button[type="submit"]').click();
   await p.waitForSelector("#authoring-dialog", { state: "detached" });
   assert.equal(await p.locator("[data-choice-label]").count(), 2);
-  await p.getByRole("button", { name: "Remove question", exact: true }).click();
+  await p
+    .getByRole("button", { name: "Remove primitive", exact: true })
+    .click();
   await p.getByRole("link", { name: "Cases", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
@@ -1362,10 +1428,20 @@ try {
   assert.equal(mixedRun.metrics.inputTokens, 100);
   await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
   await p.locator("#result-question").selectOption("department");
-  assert.match(await p.locator(".summary").innerText(), /Multiclass Brier/);
+  assert.equal(await p.locator(".primitive-results-table").isVisible(), true);
+  assert.equal(
+    await p.locator(".run-quality-summary").getAttribute("open"),
+    null,
+  );
+  await p.locator(".run-quality-summary > summary").click();
+  assert.match(
+    await p.locator(".primitive-summary").innerText(),
+    /Multiclass Brier/,
+  );
+  await p.locator(".run-quality-summary > summary").click();
   assert.equal(
     await p
-      .getByRole("columnheader", { name: "Confidence", exact: true })
+      .getByRole("columnheader", { name: "Jev returned", exact: true })
       .count(),
     1,
   );
@@ -1373,10 +1449,9 @@ try {
     await p.getByRole("columnheader", { name: "P(yes)", exact: true }).count(),
     0,
   );
-  await p.locator(".choice-distribution summary").click();
   assert.match(
-    await p.locator(".choice-distribution").innerText(),
-    /returns.*0.800/s,
+    await p.locator(".probability-bars").innerText(),
+    /Returns.*80%/s,
   );
   assert.match(
     await p
@@ -1425,6 +1500,18 @@ try {
   await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
   await p.locator("#result-question").selectOption("refund");
   await p.locator("[data-trace]").click();
+  assert.doesNotMatch(
+    await p.locator("#trace .trace-meta").innerText(),
+    /Explicit refund request/,
+  );
+  assert.match(
+    await p.locator("#trace .trace-rationale").innerText(),
+    /Why this is the expected answer[\s\S]*Explicit refund request/,
+  );
+  assert.match(
+    await p.locator("#trace .trace-error").innerText(),
+    /Request error:[\s\S]*invalid/,
+  );
   const trace = await p.locator("#trace pre").innerText();
   const traceJson = JSON.parse(trace);
   assert.match(traceJson.error, /invalid/);
@@ -1463,12 +1550,16 @@ try {
   await p.setViewportSize({ width: 1440, height: 950 });
   await p.locator("#result-question").selectOption("department");
   assert.match(
-    await p.locator(".results-panel tbody").first().innerText(),
+    await p.locator(".primitive-results-table tbody").innerText(),
     /Error/,
   );
   assert.equal(
-    await p.locator(".results-panel tbody tr").first().locator("td").count(),
-    5,
+    await p
+      .locator(".primitive-results-table tbody tr")
+      .first()
+      .locator("td")
+      .count(),
+    4,
   );
   const mixedExport = await call("export_run", { runId: mixedAccepted.id });
   assert.equal(mixedExport.run.results[0].answers.department.choice, "returns");
@@ -1584,6 +1675,7 @@ try {
   );
   await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
   console.log("Choice visual evidence:", choiceVisualDir);
+
   // Large saved history: index pages and selected views stay trace-free; best spans all pages.
   const historyEval = await call("create_evaluation", {
     name: "History read verification",
@@ -1729,9 +1821,14 @@ try {
   assert.equal(await p.locator(".results-panel").count(), 1);
   assert.equal(
     await p.locator(".results > :first-child").getAttribute("class"),
-    "run-history-surface",
-    "comparison precedes the selected run details",
+    "results-panel primary-results",
+    "Choice case results precede comparison history",
   );
+  assert.equal(
+    await p.locator(".comparison-history").getAttribute("open"),
+    null,
+  );
+  await p.locator(".comparison-history > summary").click();
   await p.locator("#result-question").selectOption("department");
   assert.equal(traceFetches, 0);
   await p.waitForSelector("#retry-history");
@@ -1754,7 +1851,7 @@ try {
   );
   assert.match(
     await p.locator("#run-inspector").innerText(),
-    /Complete history is unavailable[\s\S]*Question metrics/,
+    /Complete history is unavailable[\s\S]*Primitive metrics/,
     "history errors preserve selected-run native metrics",
   );
   await p.locator("#retry-history").click();
@@ -1786,9 +1883,14 @@ try {
     1,
     "the mixed overview explicitly refuses a combined score",
   );
-  const keyboardPoint = p
-    .locator(`#question-overview-chart a[data-history-run="${historyIds[33]}"]`)
-    .first();
+  const keyboardPoints = p.locator(
+    `#question-overview-chart a[data-history-run="${historyIds[33]}"]`,
+  );
+  assert.ok(
+    (await keyboardPoints.count()) > 1,
+    "mixed overview exposes a separate point for each question lane",
+  );
+  const keyboardPoint = keyboardPoints.nth(1);
   const keyboardPointLabel = await keyboardPoint.getAttribute("aria-label");
   await keyboardPoint.focus();
   await keyboardPoint.press("Enter");
@@ -1804,6 +1906,16 @@ try {
     await p.evaluate(() => document.activeElement?.id),
     "history-run-picker",
     "run-picker selection restores focus after rerender",
+  );
+  const selectedAcrossTabs = historyIds.at(-1);
+  await p.getByRole("link", { name: "Cases", exact: true }).click();
+  await p.waitForURL("**/cases");
+  await p.getByRole("link", { name: "Results", exact: true }).click();
+  await p.waitForURL(`**/results?run=${selectedAcrossTabs}`);
+  assert.equal(
+    await p.locator("#history-run-picker").inputValue(),
+    selectedAcrossTabs,
+    "tab round trips preserve the selected historical Run",
   );
   assert.equal(await p.locator("#quality-history-chart svg").count(), 1);
   assert.equal(await p.locator("#status-history-chart svg").count(), 1);
@@ -1993,7 +2105,7 @@ try {
   await p.waitForURL(`**/results?run=${historyIds[0]}`);
   assert.match(
     await p.locator("#run-inspector").innerText(),
-    /First run on this exact case set[\s\S]*Question metrics[\s\S]*Accuracy[\s\S]*Brier error/,
+    /First run on this exact case set[\s\S]*Primitive metrics[\s\S]*Accuracy[\s\S]*Brier error/,
     "a run without a baseline still exposes its native question metrics",
   );
   await p
@@ -2036,10 +2148,10 @@ try {
     /"questionId": "refund"/,
   );
   await p.locator("#result-question").selectOption("department");
-  assert.equal(await p.locator(".choice-distribution").count(), 1);
+  assert.equal(await p.locator(".probability-bars").count(), 1);
   assert.match(
-    await p.locator(".results-panel tbody").last().innerText(),
-    /returns/,
+    await p.locator(".primitive-results-table tbody").innerText(),
+    /Returns/,
   );
   await p.waitForFunction(
     () =>
@@ -2074,6 +2186,8 @@ try {
   });
   await p.locator("[data-trace]").click();
   await traceEntered;
+  if (await p.locator(".comparison-history:not([open])").count())
+    await p.locator(".comparison-history > summary").click();
   await p.locator(".history-data summary").click();
   await p
     .locator(`.history-data [data-history-run="${historyIds.at(-1)}"]`)
@@ -2244,6 +2358,8 @@ try {
   assert.equal(Object.keys(requests.at(-1).questions).length, 3);
   await call("open_evaluation", { evaluationId: scored.id, tab: "results" });
   await p.locator("#result-question").selectOption("severity");
+  assert.equal(await p.locator(".primitive-results-table").isVisible(), true);
+  await p.locator(".run-quality-summary > summary").click();
   assert.match(
     await p.locator(".results-panel").innerText(),
     /Mean absolute error/,
@@ -2252,6 +2368,12 @@ try {
     await p.locator(".results-panel").innerText(),
     /Within tolerance/,
   );
+  await p.locator(".run-quality-summary > summary").click();
+  assert.match(
+    await p.locator(".primitive-inspector").innerText(),
+    /Jev returned 1\.30[\s\S]*Level probabilities[\s\S]*Confidence 54%/,
+  );
+  assert.equal((await p.locator(".returned-marker").count()) > 0, true);
   const scoreVisualDir = mkdtempSync(join(tmpdir(), "jevals-score-"));
   await p.screenshot({
     path: join(scoreVisualDir, "score-desktop.png"),
@@ -2394,17 +2516,25 @@ try {
       });
     else await route.continue();
   });
+  let reviewRunViewReads = 0;
+  const reviewRunViewMatcher = (uri) =>
+    uri.pathname === `/api/runs/${reviewRun.id}/view`;
+  await p.route(reviewRunViewMatcher, async (route) => {
+    reviewRunViewReads++;
+    await route.continue();
+  });
   await call("open_evaluation", {
     evaluationId: reviewEval.id,
     tab: "results",
   });
-  for (let i = 0; i < 50 && reviewDetailReads < 2; i++)
+  for (let i = 0; i < 50 && reviewRunViewReads < 1; i++)
     await new Promise((resolve) => setTimeout(resolve, 100));
   assert.ok(
-    reviewDetailReads >= 2,
+    reviewRunViewReads >= 1,
     "running detail continues polling after global summary is complete",
   );
   await p.unroute(reviewDetailMatcher);
+  await p.unroute(reviewRunViewMatcher);
   await call("open_evaluation", {
     evaluationId: reviewEval.id,
     tab: "definition",
@@ -2420,7 +2550,7 @@ try {
     changes: { questions: [reversedReviewQuestion] },
   });
   await p.locator('[data-score-level="0"]').fill("Do not overwrite High");
-  assert.match(await p.locator("#notice").innerText(), /question changed/);
+  assert.match(await p.locator("#notice").innerText(), /primitive changed/);
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   assert.deepEqual(reviewCurrent.suite.questions[0].criteria, [
     "High",
@@ -2464,7 +2594,7 @@ try {
   await p
     .locator('[data-choice-description="other"]')
     .fill("Do not recreate removed option");
-  assert.match(await p.locator("#notice").innerText(), /question changed/);
+  assert.match(await p.locator("#notice").innerText(), /primitive changed/);
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   assert.equal("other" in reviewCurrent.suite.questions[0].criteria, false);
   const noulReview = {
@@ -2490,7 +2620,7 @@ try {
     changes: { questions: [choiceReview] },
   });
   await p.locator('[data-case="expected"]').selectOption("true");
-  assert.match(await p.locator("#notice").innerText(), /question changed/);
+  assert.match(await p.locator("#notice").innerText(), /primitive changed/);
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   assert.equal("rating" in reviewCurrent.suite.cases[0].expectations, false);
   console.log(

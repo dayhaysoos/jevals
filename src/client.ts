@@ -9,7 +9,6 @@ import "./style.css";
 import {
   type EvaluationSummary,
   type NoulCaseQuality,
-  type NoulQualityHistory,
   type RunView,
 } from "./types.js";
 import { metrics, questionResults, runOutcome } from "./questions.js";
@@ -17,6 +16,7 @@ import {
   esc,
   sdkLabel,
   questionEditor,
+  questionReferencesMarkup,
   expectationLabel,
   expectationOptions,
   expectedValue,
@@ -24,23 +24,30 @@ import {
   resultRow,
   metricDetails,
 } from "./question-presentation.js";
+import {
+  defaultPrimitiveCaseId,
+  primitiveResultsMarkup,
+} from "./primitive-result-presentation.js";
 import { EvaluationWorkspace } from "./workspace.js";
 import { decodeSuite } from "./snapshots.js";
 import { api } from "./api.js";
 import { registerWebMCP } from "./webmcp.js";
 import { animate } from "motion";
 import { stateObject, stateErrors, validateSchema } from "./state-schema.js";
-import {
-  compareRuns,
-  previousComparableRun,
-  type CaseTransition,
-} from "./run-comparison.js";
+import { compareRuns, type CaseTransition } from "./run-comparison.js";
 import {
   mountRunHistoryCharts,
   type ResourceMetric,
 } from "./run-history-chart.js";
-import { orderedRunSummaries, runHistoryChanges } from "./run-history.js";
-import { rankRuns } from "./run-ranking.js";
+import { orderedRunSummaries } from "./run-history.js";
+import {
+  prepareRunHistory,
+  type RunHistoryPresentation,
+} from "./run-history-presentation.js";
+import {
+  RunHistoryWorkflow,
+  type RunHistoryFailureTarget,
+} from "./run-history-workflow.js";
 const root = document.querySelector<HTMLDivElement>("#app")!;
 let evaluations: EvaluationSummary[] = [];
 let tab = "results";
@@ -66,8 +73,6 @@ const workspace = new EvaluationWorkspace({
       runs: document.runs,
     };
   },
-  history: (id, before) =>
-    api(`/api/evaluations/${encodeURIComponent(id)}/runs?before=${before}`),
   write: (id, snapshot, expectedRevision, signal) =>
     api(
       `/api/evaluations/${encodeURIComponent(id)}`,
@@ -83,37 +88,49 @@ const workspace = new EvaluationWorkspace({
       signal,
     ),
 });
+const runHistory = new RunHistoryWorkflow({
+  historyPage: (id, cursor, signal) => {
+    const query = new URLSearchParams();
+    if (cursor !== undefined) query.set("before", String(cursor));
+    return api(
+      `/api/evaluations/${encodeURIComponent(id)}/runs${query.size ? `?${query}` : ""}`,
+      "GET",
+      undefined,
+      signal,
+    );
+  },
+  async runView(id, runId, signal) {
+    const selected = await api(
+      `/api/runs/${encodeURIComponent(runId)}/view`,
+      "GET",
+      undefined,
+      signal,
+    );
+    if (selected.run.evaluationId !== id)
+      throw Error("Run not found in this evaluation.");
+    return selected.run;
+  },
+  noulQuality: (id, questionId, datasetKey, signal) => {
+    const query = new URLSearchParams({
+      question: questionId,
+      dataset: datasetKey,
+    });
+    return api(
+      `/api/evaluations/${encodeURIComponent(id)}/noul-quality?${query}`,
+      "GET",
+      undefined,
+      signal,
+    );
+  },
+});
 let configured = false;
-let selectedQuestion = "judgment";
-let active: string | null = null;
+let draftQuestion = "judgment";
 let resourceMetric: ResourceMetric = "cost";
-let historyLoadingFor: string | null = null;
-let historyLoadVersion = 0;
-let historyLoadError = "";
-let comparisonBaseline: RunView | null = null;
-let comparisonBaselineFor: string | null = null;
-let comparisonBaselineState: "idle" | "loading" | "ready" | "none" | "error" =
-  "idle";
-let comparisonBaselineError = "";
 let disposeHistoryCharts: (() => void) | null = null;
-let noulQuality: NoulQualityHistory | null = null;
-let noulQualityKey = "";
-let noulQualityState: "idle" | "loading" | "ready" | "error" = "idle";
-let noulQualityError = "";
-let noulQualityRequest = 0;
-function resetNoulQuality() {
-  noulQualityRequest++;
-  noulQuality = null;
-  noulQualityKey = "";
-  noulQualityState = "idle";
-  noulQualityError = "";
-}
-let selectedNoulCell: {
-  key: string;
-  runId: string;
-  caseId: string;
-} | null = null;
 let noulGridScrollLeft = 0;
+let historyFocusRestore: string | null = null;
+let historyFocusCommitted = false;
+let historyFocusOwner: symbol | null = null;
 let requestedTraceCase: string | null = null;
 let traceView: {
   runId: string;
@@ -121,12 +138,22 @@ let traceView: {
   caseId: string;
   markup: string;
 } | null = null;
+let primitiveResultSelection: {
+  runId: string;
+  questionId: string;
+  caseId: string;
+} | null = null;
+let comparisonHistoryOpen = false;
 const pendingRuns = new Set<string>();
+const historySnapshot = () => runHistory.snapshot();
+const historyFailure = (target: RunHistoryFailureTarget) =>
+  historySnapshot().failures.find((item) => item.target === target);
 function isRunning(id: string) {
   return (
     pendingRuns.has(id) ||
     evaluations.some((e) => e.id === id && e.latestRun?.status === "running") ||
-    (workspace.id === id && workspace.runs.some((r) => r.status === "running"))
+    (workspace.id === id &&
+      historySnapshot().runs.some((r) => r.status === "running"))
   );
 }
 const disclosures = new Disclosures(() => render());
@@ -144,6 +171,12 @@ function traceMarkup(runId: string, questionId: string) {
 }
 const money = (n: number | null) =>
   n === null ? "Unavailable" : `$${n.toFixed(8)}`;
+function rationaleForDisplay(value: string | undefined) {
+  return (value ?? "").replace(
+    /^Proposed\s+—\s+awaiting\s+.+?(?:’s|'s)\s+review\.\s*/u,
+    "",
+  );
+}
 function runOutcomeMarkup(outcome: ReturnType<typeof runOutcome>) {
   const label = {
     running: "Running",
@@ -159,17 +192,25 @@ function runOutcomeMarkup(outcome: ReturnType<typeof runOutcome>) {
         : "";
   return `<span class="run-outcome ${outcome}" data-run-outcome="${outcome}">${icon ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>` : ""}${label}</span>`;
 }
-function resetComparison() {
-  comparisonBaseline = null;
-  comparisonBaselineFor = null;
-  comparisonBaselineState = "idle";
-  comparisonBaselineError = "";
-}
 function orderedHistory() {
-  return orderedRunSummaries(workspace.runs);
+  return orderedRunSummaries(historySnapshot().runs);
 }
 function percent(value: number | null) {
   return value === null ? "—" : `${(value * 100).toFixed(1)}%`;
+}
+function fitTextareaToContent(textarea: HTMLTextAreaElement) {
+  textarea.style.height = "auto";
+  const border = textarea.offsetHeight - textarea.clientHeight;
+  textarea.style.height = `${textarea.scrollHeight + border}px`;
+}
+let questionInputResizeFrame = 0;
+function refitQuestionInputs() {
+  cancelAnimationFrame(questionInputResizeFrame);
+  questionInputResizeFrame = requestAnimationFrame(() => {
+    root
+      .querySelectorAll<HTMLTextAreaElement>("textarea.question-input")
+      .forEach(fitTextareaToContent);
+  });
 }
 function signed(value: number | null, scale = 1, suffix = "") {
   if (value === null) return "—";
@@ -209,24 +250,29 @@ function selectedMetricRows(run: RunView) {
     .join("");
 }
 function selectedMetricsMarkup(run: RunView) {
-  return `<div class="comparison-section"><h3>Question metrics</h3><div class="table-wrap"><table class="metric-change-table selected-metric-table"><thead><tr><th>Question</th><th>Primary metric</th><th>Secondary metric</th></tr></thead><tbody>${selectedMetricRows(run)}</tbody></table></div></div>`;
+  return `<div class="comparison-section"><h3>Primitive metrics</h3><div class="table-wrap"><table class="metric-change-table selected-metric-table"><thead><tr><th>Primitive</th><th>Primary metric</th><th>Secondary metric</th></tr></thead><tbody>${selectedMetricRows(run)}</tbody></table></div></div>`;
 }
 function comparisonInspectorMarkup(run: RunView | null) {
   if (!run) return "";
-  const summary = workspace.runs.find((item) => item.id === run.id);
+  const history = historySnapshot();
+  const runFailure = historyFailure("run");
+  const summary = history.runs.find((item) => item.id === run.id);
   const base = `<div class="inspector-heading"><div><h2>Selected run</h2><p>${new Date(run.createdAt).toLocaleString()} · ${esc(run.suite.model)} · ${runOutcomeMarkup(runOutcome(run))}</p></div><a class="button" href="#selected-run-results">View run details</a></div><dl class="run-facts"><div><dt>Case set</dt><dd>${summary ? `Cohort ${esc(summary.datasetKey.slice(0, 8))}` : "Saved dataset"}</dd></div><div><dt>Input tokens</dt><dd>${metrics(run).inputTokens.toLocaleString()}</dd></div><div><dt>Output tokens</dt><dd>${metrics(run).outputTokens.toLocaleString()}</dd></div><div><dt>Latency</dt><dd>${(metrics(run).latencyMs / 1000).toFixed(2)}s</dd></div><div><dt>Estimated cost</dt><dd>${money(metrics(run).cost)}</dd></div></dl>`;
-  if (historyLoadError)
+  if (runFailure)
+    return `${base}<div class="comparison-state error"><strong>Could not update the selected run.</strong><span>${esc(runFailure.detail)}</span><button type="button" id="retry-run">Retry</button></div>${selectedMetricsMarkup(run)}`;
+  if (history.historyStatus === "error")
     return `${base}<div class="comparison-state error"><strong>Complete history is unavailable</strong><span>Retry history loading before Jevals chooses a comparison baseline.</span></div>${selectedMetricsMarkup(run)}`;
   if (
-    comparisonBaselineState === "loading" ||
-    workspace.runCursor !== null ||
-    historyLoadingFor === workspace.id
+    history.baseline.status === "loading" ||
+    history.baseline.status === "pending-history"
   )
     return `${base}<div class="comparison-state" role="status"><strong>Finding the previous comparable run…</strong><span>Definitions and case results remain trace-free while this loads.</span></div>${selectedMetricsMarkup(run)}`;
-  if (comparisonBaselineState === "error")
-    return `${base}<div class="comparison-state error"><strong>Could not load the comparison baseline.</strong><span>${esc(comparisonBaselineError)}</span></div>${selectedMetricsMarkup(run)}`;
-  if (comparisonBaselineState === "none" || !comparisonBaseline)
+  if (history.baseline.status === "error")
+    return `${base}<div class="comparison-state error"><strong>Could not load the comparison baseline.</strong><span>${esc(history.baseline.failure.detail)}</span><button type="button" id="retry-baseline">Retry</button></div>${selectedMetricsMarkup(run)}`;
+  if (history.baseline.status === "none" || history.baseline.status === "idle")
     return `${base}<div class="comparison-state"><strong>First run on this exact case set</strong><span>There is no earlier comparable run, so Jevals is not showing deltas.</span></div>${selectedMetricsMarkup(run)}`;
+  if (history.baseline.status !== "ready") return base;
+  const comparisonBaseline = history.baseline.run;
   const comparison = compareRuns(comparisonBaseline, run);
   if (!comparison.comparable)
     return `${base}<div class="comparison-state"><strong>Not comparable</strong><span>${esc(comparison.reason)}</span></div>${selectedMetricsMarkup(run)}`;
@@ -250,7 +296,7 @@ function comparisonInspectorMarkup(run: RunView | null) {
     .join("");
   const definitionMarkup = comparison.definitions.length
     ? `<div class="definition-changes"><h3>Definition changes</h3>${comparison.definitions.map((change) => `<details><summary>${esc(change.label)}</summary><div class="change-pair"><div><strong>Previous</strong><p>${esc(change.before ?? "Not present")}</p></div><div><strong>Selected</strong><p>${esc(change.after ?? "Not present")}</p></div></div></details>`).join("")}</div>`
-    : '<div class="definition-changes"><h3>Definition changes</h3><p class="hint">No model, prompt, criteria, threshold, rubric, option, or question-set changes.</p></div>';
+    : '<div class="definition-changes"><h3>Definition changes</h3><p class="hint">No model, instructions, criteria, threshold, rubric, option, or primitive-set changes.</p></div>';
   const transitionOrder: CaseTransition[] = [
     "regressed",
     "newly-errored",
@@ -267,7 +313,7 @@ function comparisonInspectorMarkup(run: RunView | null) {
   const caseMarkup = caseGroups
     .map(
       (group) =>
-        `<details ${["regressed", "newly-errored"].includes(group.transition) ? "open" : ""}><summary><span class="transition ${group.transition}">${transitionLabel(group.transition)}</span><b>${group.rows.length}</b></summary><div class="table-wrap"><table><thead><tr><th>Case</th><th>Question</th><th>Previous</th><th>Selected</th></tr></thead><tbody>${group.rows.map((item) => `<tr><th scope="row">${esc(item.caseName)}</th><td>${esc(item.questionName)}</td><td>${esc(item.before)}</td><td>${esc(item.after)}</td></tr>`).join("")}</tbody></table></div></details>`,
+        `<details ${["regressed", "newly-errored"].includes(group.transition) ? "open" : ""}><summary><span class="transition ${group.transition}">${transitionLabel(group.transition)}</span><b>${group.rows.length}</b></summary><div class="table-wrap"><table><thead><tr><th>Case</th><th>Primitive</th><th>Previous</th><th>Selected</th></tr></thead><tbody>${group.rows.map((item) => `<tr><th scope="row">${esc(item.caseName)}</th><td>${esc(item.questionName)}</td><td>${esc(item.before)}</td><td>${esc(item.after)}</td></tr>`).join("")}</tbody></table></div></details>`,
     )
     .join("");
   const resources = comparison.resources!;
@@ -285,12 +331,13 @@ function comparisonInspectorMarkup(run: RunView | null) {
     totalTokens: "Total tokens",
     latencyMs: "Summed latency",
   };
-  return `${base}<p class="comparison-baseline">Compared with the nearest earlier run on this exact case set · ${beforeDate}</p><div class="comparison-section"><h3>Metric changes</h3><div class="table-wrap"><table class="metric-change-table"><thead><tr><th>Question</th><th>Primary metric</th><th>Δ</th><th>Secondary metric</th><th>Δ</th></tr></thead><tbody>${metricRows}</tbody></table></div></div>${definitionMarkup}<div class="comparison-section"><h3>Case × question changes</h3>${caseMarkup || '<p class="hint">No comparable case results are available.</p>'}</div><div class="comparison-section"><h3>Resource changes</h3><div class="table-wrap"><table><thead><tr><th>Measure</th><th>Previous</th><th>Selected</th><th>Δ</th></tr></thead><tbody>${resourceKeys.map((key) => `<tr><th scope="row">${resourceNames[key]}</th><td>${resourceAmount(key, resources.before[key])}</td><td>${resourceAmount(key, resources.after[key])}</td><td>${resourceAmount(key, resources.delta[key])}</td></tr>`).join("")}</tbody></table></div></div>`;
+  return `${base}<p class="comparison-baseline">Compared with the nearest earlier run on this exact case set · ${beforeDate}</p><div class="comparison-section"><h3>Metric changes</h3><div class="table-wrap"><table class="metric-change-table"><thead><tr><th>Primitive</th><th>Primary metric</th><th>Δ</th><th>Secondary metric</th><th>Δ</th></tr></thead><tbody>${metricRows}</tbody></table></div></div>${definitionMarkup}<div class="comparison-section"><h3>Case × primitive changes</h3>${caseMarkup || '<p class="hint">No comparable case results are available.</p>'}</div><div class="comparison-section"><h3>Resource changes</h3><div class="table-wrap"><table><thead><tr><th>Measure</th><th>Previous</th><th>Selected</th><th>Δ</th></tr></thead><tbody>${resourceKeys.map((key) => `<tr><th scope="row">${resourceNames[key]}</th><td>${resourceAmount(key, resources.before[key])}</td><td>${resourceAmount(key, resources.after[key])}</td><td>${resourceAmount(key, resources.delta[key])}</td></tr>`).join("")}</tbody></table></div></div>`;
 }
 function historyQuestion(run: RunView | null) {
   if (!run) return null;
+  const questionId = historySnapshot().selectedQuestionId;
   return (
-    run.suite.questions.find((question) => question.id === selectedQuestion) ??
+    run.suite.questions.find((question) => question.id === questionId) ??
     run.suite.questions[0] ??
     null
   );
@@ -304,18 +351,11 @@ function noulCellState(
   if (!cell.correct) return "miss";
   return Math.abs(cell.probability - threshold) <= 0.1 ? "near" : "strong";
 }
-function currentNoulQualityKey(run: RunView, questionId: string) {
-  const summary = workspace.runs.find((item) => item.id === run.id);
-  if (!summary) return "";
-  const latest = Math.max(
-    ...workspace.runs
-      .filter((item) => item.datasetKey === summary.datasetKey)
-      .map((item) => item.sequence),
-  );
-  return `${workspace.id}:${questionId}:${summary.datasetKey}:${latest}`;
-}
 function noulIssueCells(run: RunView) {
   const question = historyQuestion(run);
+  const noulQualityState = historySnapshot().noulQuality;
+  const noulQuality =
+    noulQualityState.status === "ready" ? noulQualityState.history : null;
   if (!noulQuality || question?.type !== "noul") return [];
   return noulQuality.runs.flatMap((qualityRun) =>
     qualityRun.cases.flatMap((cell) => {
@@ -352,9 +392,10 @@ function caseStateMarkup(run: RunView, state: string) {
 }
 function noulCaseInspectorMarkup(run: RunView) {
   const question = historyQuestion(run);
-  const key =
-    question?.type === "noul" ? currentNoulQualityKey(run, question.id) : "";
-  const selection = selectedNoulCell?.key === key ? selectedNoulCell : null;
+  const history = historySnapshot();
+  const selection = history.selectedCase;
+  const noulQuality =
+    history.noulQuality.status === "ready" ? history.noulQuality.history : null;
   const base = `<section id="case-diagnosis" class="case-diagnosis" aria-labelledby="case-diagnosis-title">`;
   if (!selection)
     return `${base}<div class="case-diagnosis-empty"><h3 id="case-diagnosis-title">Case diagnosis</h3><p>Select a percentage in the grid to explain that case result, its threshold decision, and its Brier contribution.</p></div></section>`;
@@ -427,18 +468,19 @@ function noulCaseInspectorMarkup(run: RunView) {
     issue
       ? `<button type="button" data-quality-nav-run="${esc(issue.run.runId)}" data-quality-nav-case="${esc(issue.cell.caseId)}">${label}</button>`
       : "";
-  return `${base}<p class="sr-only" role="status">Case diagnosis updated: ${esc(cell.caseName)}, run #${runNumber}, ${stateLabel}. ${esc(explanation)}</p><div class="case-diagnosis-heading"><div><div class="case-diagnosis-title-line"><h3 id="case-diagnosis-title">${esc(cell.caseName)}</h3><span class="diagnosis-state ${state}">${stateLabel}</span></div><p>Run #${runNumber} · ${new Date(qualityRun.createdAt).toLocaleString()} · Noul</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}&trace=${encodeURIComponent(cell.caseId)}&question=${encodeURIComponent(question.id)}#selected-run-results">View request trace</a></div><p class="diagnosis-explanation">${esc(explanation)}</p><div class="diagnosis-measures"><div><span>Expected answer</span><strong>${expectedLabel}</strong><small>${esc(expected?.rationale || "No authored rationale")}</small></div><div><span>Model judgment</span><strong>${yes === null ? "Unavailable" : `Yes ${Math.round(yes * 100)}%`}</strong><small>Decision ${predictedLabel} at the saved threshold</small></div><div><span>Brier contribution ↓</span><strong>${cell.brier?.toFixed(3) ?? "—"}</strong><small>0 means perfect · 1 means confidently wrong</small></div></div>${comparison}<div class="diagnosis-detail-stack"><section class="diagnosis-input"><h4>Case input</h4>${caseStateMarkup(run, result.case.state)}</section><section class="diagnosis-context"><h4>Evaluation setup</h4><dl class="diagnosis-context-facts"><div><dt>Model</dt><dd>${esc(run.suite.model)}</dd></div><div><dt>Yes threshold</dt><dd>${Math.round(qualityRun.threshold * 100)}%</dd></div></dl><dl class="diagnosis-prompt-context"><div><dt>Instructions</dt><dd>${esc(question.instructions)}</dd></div><div><dt>Yes criteria</dt><dd>${esc(question.yes)}</dd></div><div><dt>No criteria</dt><dd>${esc(question.no)}</dd></div></dl></section></div><div class="case-diagnosis-actions">${issueButton("Previous flagged result", previousIssue)}${issueButton("Next flagged result", nextIssue)}<a href="#selected-run-results">View run details</a></div></section>`;
+  return `${base}<p class="sr-only" role="status">Case diagnosis updated: ${esc(cell.caseName)}, run #${runNumber}, ${stateLabel}. ${esc(explanation)}</p><div class="case-diagnosis-heading"><div><div class="case-diagnosis-title-line"><h3 id="case-diagnosis-title">${esc(cell.caseName)}</h3><span class="diagnosis-state ${state}">${stateLabel}</span></div><p>Run #${runNumber} · ${new Date(qualityRun.createdAt).toLocaleString()} · Noul</p></div><a class="button" href="/evaluations/${encodeURIComponent(workspace.id!)}/results?run=${encodeURIComponent(qualityRun.runId)}&trace=${encodeURIComponent(cell.caseId)}&question=${encodeURIComponent(question.id)}#selected-run-results">View request trace</a></div><p class="diagnosis-explanation">${esc(explanation)}</p><div class="diagnosis-measures"><div><span>Expected answer</span><strong>${expectedLabel}</strong><small>${esc(rationaleForDisplay(expected?.rationale) || "No authored rationale")}</small></div><div><span>Model judgment</span><strong>${yes === null ? "Unavailable" : `Yes ${Math.round(yes * 100)}%`}</strong><small>Decision ${predictedLabel} at the saved threshold</small></div><div><span>Brier contribution ↓</span><strong>${cell.brier?.toFixed(3) ?? "—"}</strong><small>0 means perfect · 1 means confidently wrong</small></div></div>${comparison}<div class="diagnosis-detail-stack"><section class="diagnosis-input"><h4>Case input</h4>${caseStateMarkup(run, result.case.state)}</section><section class="diagnosis-context"><h4>Evaluation setup</h4><dl class="diagnosis-context-facts"><div><dt>Model</dt><dd>${esc(run.suite.model)}</dd></div><div><dt>Yes threshold</dt><dd>${Math.round(qualityRun.threshold * 100)}%</dd></div></dl><dl class="diagnosis-prompt-context"><div><dt>Instructions</dt><dd>${esc(question.instructions)}</dd></div><div><dt>Yes criteria</dt><dd>${esc(question.yes)}</dd></div><div><dt>No criteria</dt><dd>${esc(question.no)}</dd></div></dl></section></div><div class="case-diagnosis-actions">${issueButton("Previous flagged result", previousIssue)}${issueButton("Next flagged result", nextIssue)}<a href="#selected-run-results">View run details</a></div></section>`;
 }
 function noulQualityGridMarkup(run: RunView) {
   const question = historyQuestion(run);
-  const key =
-    question?.type === "noul" ? currentNoulQualityKey(run, question.id) : "";
-  if (noulQualityState === "loading" && noulQualityKey === key)
+  const history = historySnapshot();
+  const qualityState = history.noulQuality;
+  if (qualityState.status === "loading")
     return '<div class="quality-loading" role="status">Loading case quality history…</div>';
-  if (noulQualityState === "error" && noulQualityKey === key)
-    return `<div class="quality-loading error" role="alert"><strong>Could not load case quality history.</strong><span>${esc(noulQualityError)}</span><button type="button" id="retry-noul-quality">Retry</button></div>`;
-  if (!noulQuality || noulQualityKey !== key)
+  if (qualityState.status === "error")
+    return `<div class="quality-loading error" role="alert"><strong>Could not load case quality history.</strong><span>${esc(qualityState.failure.detail)}</span><button type="button" id="retry-noul-quality">Retry</button></div>`;
+  if (qualityState.status !== "ready" || question?.type !== "noul")
     return '<div class="quality-loading" role="status">Preparing case quality history…</div>';
+  const noulQuality = qualityState.history;
   const runs = noulQuality.runs;
   const selected = runs.find((item) => item.runId === run.id) ?? runs.at(-1);
   if (!selected || !runs.length)
@@ -485,9 +527,8 @@ function noulQualityGridMarkup(run: RunView) {
             stateLabel,
           ].join(" · ");
           const selected =
-            selectedNoulCell?.key === key &&
-            selectedNoulCell.runId === item.runId &&
-            selectedNoulCell.caseId === reference.caseId;
+            history.selectedCase?.runId === item.runId &&
+            history.selectedCase.caseId === reference.caseId;
           return `<td class="quality-cell ${state} ${item.runId === run.id ? "selected" : ""} ${selected ? "inspecting" : ""}"><button type="button" data-quality-run="${esc(item.runId)}" data-quality-case="${esc(reference.caseId)}" aria-pressed="${selected}" aria-label="${esc(`${reference.caseName}, run #${order.get(item.runId) ?? item.sequence}: ${details}. ${selected ? "Selected for case diagnosis." : "Select for case diagnosis."}`)}" title="${esc(details)}"><strong>${support}</strong>${state === "strong" ? "" : `<small>${state === "near" ? "Near" : state === "miss" ? "Miss" : "Unavailable"}</small>`}</button></td>`;
         })
         .join("");
@@ -496,76 +537,42 @@ function noulQualityGridMarkup(run: RunView) {
     .join("");
   return `<div class="quality-legend" aria-label="Case quality legend"><span><i class="quality-swatch strong"></i>Comfortable match</span><span><i class="quality-swatch near"></i>Near threshold</span><span><i class="quality-swatch miss"></i>Does not match</span><span><i class="quality-swatch unavailable"></i>Unavailable</span></div><div class="noul-grid-scroll" tabindex="0" aria-label="Noul case quality by comparable saved run"><table class="noul-quality-grid"><thead><tr><th scope="col" class="quality-case-heading">Case</th>${headers}</tr></thead><tbody>${rows}</tbody></table></div><p class="quality-note">Percentages show probability assigned to the authored expected answer. Mean Brier is the average squared probability error; lower is better. Colors use each run’s saved threshold.</p>`;
 }
-function historyTableMarkup(showBest: boolean) {
-  const runs = orderedHistory();
-  const questions = new Map<
-    string,
-    { id: string; name: string; type: string }
-  >();
-  for (const run of runs)
-    for (const question of run.questions)
-      questions.set(`${question.id}:${question.type}`, question);
-  const columns = [...questions.entries()];
-  const best = new Map<string, string[]>();
-  for (const [, question] of showBest ? columns : [])
-    for (const datasetKey of new Set(runs.map((run) => run.datasetKey))) {
-      const winner = rankRuns(
-        runs
-          .filter(
-            (run) =>
-              run.questionMetrics[question.id] &&
-              run.questions.some(
-                (candidate) =>
-                  candidate.id === question.id &&
-                  candidate.type === question.type,
-              ),
-          )
-          .map((run) => ({
-            run,
-            outcome: run.outcome,
-            metrics: run.questionMetrics[question.id],
-          })),
-        datasetKey,
-      );
-      if (winner)
-        best.set(winner.id, [...(best.get(winner.id) ?? []), question.name]);
-    }
-  return `<details class="history-data"><summary>Select a run or view exact values and changes</summary><div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Case set</th><th>Changes</th><th>Best observed</th>${columns.map(([, question]) => `<th>${esc(question.name)}<small>${question.type} · ${question.type === "score" ? "Pass rate" : "Accuracy"}</small></th>`).join("")}<th>Cost</th><th>Tokens</th><th>Latency</th></tr></thead><tbody>${runs.map((run, index) => `<tr class="${run.id === workspace.run?.id ? "selected-run-row" : ""}"><th scope="row"><button class="table-run-link" data-history-run="${esc(run.id)}">#${index + 1}<small>${new Date(run.createdAt).toLocaleString()}</small></button></th><td>${runOutcomeMarkup(run.outcome)}</td><td>${esc(run.datasetKey.slice(0, 8))}</td><td>${index === 0 ? "Initial run" : esc(runHistoryChanges(runs[index - 1], run).labels.join(" · ") || "None")}</td><td>${showBest ? esc(best.get(run.id)?.join(" · ") ?? "—") : "Pending complete history"}</td>${columns.map(([, question]) => `<td>${run.questions.some((candidate) => candidate.id === question.id && candidate.type === question.type) ? percent(run.questionMetrics[question.id]?.accuracy ?? null) : "—"}</td>`).join("")}<td>${money(run.metrics.cost)}</td><td>${(run.metrics.inputTokens + run.metrics.outputTokens).toLocaleString()}</td><td>${(run.metrics.latencyMs / 1000).toFixed(2)}s</td></tr>`).join("")}</tbody></table></div></details>`;
+function historyTableMarkup(presentation: RunHistoryPresentation) {
+  return `<details class="history-data"><summary>Select a run or view exact values and changes</summary><div class="table-wrap"><table><thead><tr><th>Run</th><th>Status</th><th>Case set</th><th>Changes</th><th>Best observed</th>${presentation.questions.map((question) => `<th>${esc(question.name)}<small>${question.type} · ${question.type === "score" ? "Pass rate" : "Accuracy"}</small></th>`).join("")}<th>Cost</th><th>Tokens</th><th>Latency</th></tr></thead><tbody>${presentation.tableRows.map((row) => `<tr class="${row.run.id === historySnapshot().run?.id ? "selected-run-row" : ""}"><th scope="row"><button class="table-run-link" data-history-run="${esc(row.run.id)}">#${row.index}<small>${new Date(row.run.createdAt).toLocaleString()}</small></button></th><td>${runOutcomeMarkup(row.run.outcome)}</td><td>${esc(row.run.datasetKey.slice(0, 8))}</td><td>${esc(row.changes.join(" · ") || "None")}</td><td>${presentation.showBest ? esc(row.bestQuestions.join(" · ") || "—") : "Pending complete history"}</td>${presentation.questions.map((question) => `<td>${percent(row.questionValues[question.key])}</td>`).join("")}<td>${money(row.resources.cost)}</td><td>${row.resources.totalTokens.toLocaleString()}</td><td>${(row.resources.latencyMs / 1000).toFixed(2)}s</td></tr>`).join("")}</tbody></table></div></details>`;
 }
-function runHistoryMarkup(run: RunView | null) {
-  const runs = orderedHistory();
-  const loading =
-    !historyLoadError &&
-    (historyLoadingFor === workspace.id || workspace.runCursor !== null);
+function runHistoryMarkup(
+  run: RunView | null,
+  presentation: RunHistoryPresentation,
+) {
+  const history = historySnapshot();
+  const runs = presentation.runs;
+  const historyError = historyFailure("history");
+  const loading = history.historyStatus === "loading";
   if (!runs.length)
     return `<section class="run-history-surface"><div class="history-title"><div><h2>Run history</h2><p>Quality and resource trends will appear here after the first saved run.</p></div></div><div class="empty"><h3>Your first point starts the timeline.</h3><p>Run this jeval to save its immutable definition, case set, results, and resources.</p></div></section>`;
   const question = historyQuestion(run);
   const questionPicker = run
-    ? `<label class="history-question-picker">Question<select id="history-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === question?.id ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>`
+    ? `<label class="history-question-picker">Primitive<select id="history-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === question?.id ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>`
     : "";
   const quality =
     run && question?.type === "noul"
       ? `${noulQualityGridMarkup(run)}${noulCaseInspectorMarkup(run)}`
-      : '<div class="history-chart-scroll" tabindex="0" aria-label="Question quality trend. Use the run history table below for a text equivalent."><div id="quality-history-chart" class="history-chart"></div></div>';
-  const historyQuestionCount = new Set(
-    runs.flatMap((item) =>
-      item.questions.map((item) => `${item.id}:${item.type}`),
-    ),
-  ).size;
+      : '<div class="history-chart-scroll" tabindex="0" aria-label="Primitive quality trend. Use the run history table below for a text equivalent."><div id="quality-history-chart" class="history-chart"></div></div>';
+  const historyQuestionCount = presentation.questions.length;
   const overview =
     run && (historyQuestionCount > 1 || question?.type === "noul")
-      ? '<section class="question-overview" aria-labelledby="question-overview-heading"><div class="quality-heading"><h3 id="question-overview-heading">All question trends</h3><p>Each lane keeps its primitive’s native primary metric. Jevals does not combine unlike questions into an overall score.</p></div><div class="history-chart-scroll" tabindex="0" aria-label="All question quality trends across saved runs. Use the run history table below for exact values."><div id="question-overview-chart" class="history-chart"></div></div></section>'
+      ? '<section class="question-overview" aria-labelledby="question-overview-heading"><div class="quality-heading"><h3 id="question-overview-heading">All primitive trends</h3><p>Each lane keeps its primitive’s native primary metric. Jevals does not combine unlike primitives into an overall score.</p></div><div class="history-chart-scroll" tabindex="0" aria-label="All primitive quality trends across saved runs. Use the run history table below for exact values."><div id="question-overview-chart" class="history-chart"></div></div></section>'
       : "";
   const overviewBeforeQuality = question?.type === "noul" ? "" : overview;
   const overviewAfterQuality = question?.type === "noul" ? overview : "";
-  const showBest = workspace.runCursor === null && !historyLoadError;
+  const showBest = presentation.showBest;
   const legend = `<div class="history-legend" aria-label="Run history chart legend"><span><i class="legend-line"></i>Complete-run trend</span><span><i class="legend-partial"></i>Partial run</span><span><i class="legend-best"></i>${showBest ? "Best observed" : "Best shown after complete history"}</span><span><i class="legend-boundary"></i>Case-set boundary</span></div>`;
-  const historyState = historyLoadError
+  const historyState = historyError
     ? ` · Could not load complete history <button type="button" id="retry-history">Retry</button>`
     : loading
       ? " · Loading complete history…"
       : " · Complete history loaded";
-  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${historyState}</p></div></div>${legend}${overviewBeforeQuality}<div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${historyLoadError ? `Could not load complete history. ${esc(historyLoadError)}` : loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Selected question case quality" : "Selected question trend"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining questions." : "Inspect this question in detail using its native metric."}</p></div>${quality}<div class="history-after-diagnosis">${overviewAfterQuality}<div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual question.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup(showBest)}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
+  return `<section class="run-history-surface" aria-labelledby="run-history-heading"><div class="history-title"><div><h2 id="run-history-heading">Run history</h2><p>${runs.length} saved run${runs.length === 1 ? "" : "s"}${historyState}</p></div></div>${legend}${overviewBeforeQuality}<div class="history-controls">${questionPicker}<label class="run-picker">Selected run<select id="history-run-picker">${runs.map((item, index) => `<option value="${esc(item.id)}" ${item.id === run?.id ? "selected" : ""}>Run #${index + 1} · ${new Date(item.createdAt).toLocaleString()} · ${esc(item.outcome)}</option>`).join("")}</select></label></div><div id="history-load-status" class="sr-only" role="status">${historyError ? `Could not load complete history. ${esc(historyError.detail)}` : loading ? "Loading older run summaries." : "Complete run history loaded."}</div><div class="quality-heading"><h3>${question?.type === "noul" ? "Selected primitive case quality" : "Selected primitive trend"}</h3><p>${question?.type === "noul" ? "Each row is one case. Compare continuous probability quality and thresholded decisions without combining primitives." : "Inspect this primitive in detail using its native metric."}</p></div>${quality}<div class="history-after-diagnosis">${overviewAfterQuality}<div class="status-track"><strong>Run status and changes</strong><div class="history-chart-scroll" tabindex="0" aria-label="Run status and definition change events. Exact statuses are also listed in the run history table."><div id="status-history-chart" class="history-chart"></div></div></div><div class="resource-heading"><div><h3>Shared request resources</h3><p>Resources cover the whole batched run, not an individual primitive.</p></div><label>Measure<select id="resource-metric"><option value="cost" ${resourceMetric === "cost" ? "selected" : ""}>Estimated cost</option><option value="totalTokens" ${resourceMetric === "totalTokens" ? "selected" : ""}>Total tokens</option><option value="inputTokens" ${resourceMetric === "inputTokens" ? "selected" : ""}>Input tokens</option><option value="outputTokens" ${resourceMetric === "outputTokens" ? "selected" : ""}>Output tokens</option><option value="latencyMs" ${resourceMetric === "latencyMs" ? "selected" : ""}>Summed latency</option></select></label></div><div class="history-chart-scroll" tabindex="0" aria-label="Run resource trend. Use the run history table below for a text equivalent."><div id="resource-history-chart" class="history-chart resource-chart"></div></div>${historyTableMarkup(presentation)}<section id="run-inspector" class="run-inspector" aria-live="polite">${comparisonInspectorMarkup(run)}</section></div></section>`;
 }
 function updateSaveState() {
   const archiveButton = document.querySelector<HTMLButtonElement>(
@@ -631,21 +638,25 @@ function notify(message: string, error = false) {
   el.className = error ? "notice error" : "notice";
 }
 function creationDialogMarkup() {
-  return `<dialog id="create-dialog" aria-labelledby="create-title"><form id="create-evaluation" class="create-evaluation"><h2 id="create-title">New evaluation</h2><p id="create-error" role="alert"></p><p>Questions share the same case state. Add Noul, Choice, or Score questions in Definition.</p><label>Evaluation name<input id="new-name" required maxlength="200" placeholder="For example, refund requests"></label><label>Description <span class="hint">Optional</span><textarea id="new-description" rows="4" maxlength="20000" placeholder="Describe what this jeval tests."></textarea></label><div class="actions"><button type="submit" class="primary">Create evaluation</button><button type="button" id="cancel-create">Cancel</button></div></form></dialog>`;
+  return `<dialog id="create-dialog" aria-labelledby="create-title"><form id="create-evaluation" class="create-evaluation"><h2 id="create-title">New evaluation</h2><p id="create-error" role="alert"></p><p>Primitives share the same case state. Add Noul, Choice, or Score primitives in Definition.</p><label>Evaluation name<input id="new-name" required maxlength="200" placeholder="For example, refund requests"></label><label>Description <span class="hint">Optional</span><textarea id="new-description" rows="4" maxlength="20000" placeholder="Describe what this jeval tests."></textarea></label><div class="actions"><button type="submit" class="primary">Create evaluation</button><button type="button" id="cancel-create">Cancel</button></div></form></dialog>`;
 }
 function glossaryMarkup() {
   const terms = [
     [
       "Jeval",
-      "A saved evaluation: questions, example cases, reference answers, and run history.",
+      "A saved evaluation: typed primitives, example cases, reference answers, and run history.",
+    ],
+    [
+      "Primitive",
+      "One Noul, Choice, or Score judgment. TypeSafe serializes these in the questions field of its request.",
     ],
     [
       "Case and state",
-      "A case is one example to test. Its state is the content all questions in that example evaluate.",
+      "A case is one example to test. Its state is the content all primitives in that example evaluate.",
     ],
     [
       "Noul",
-      "A yes/no judgment, returned as a probability of yes. The question’s threshold determines the predicted answer.",
+      "A yes/no judgment, returned as a probability of yes. The primitive’s threshold determines the predicted answer.",
     ],
     [
       "Choice",
@@ -669,7 +680,7 @@ function glossaryMarkup() {
     ],
     [
       "Accuracy and pass rate",
-      "Accuracy is the fraction of answers matching the reference labels. For Score, pass rate is the fraction within tolerance. These are unavailable until all cases for the question succeed.",
+      "Accuracy is the fraction of answers matching the reference labels. For Score, pass rate is the fraction within tolerance. These are unavailable until all cases for the primitive succeed.",
     ],
     [
       "Mean absolute error",
@@ -681,11 +692,11 @@ function glossaryMarkup() {
     ],
     [
       "Best run",
-      "The best fully successful run on a comparable dataset, for the selected question. Noul/Choice rank by accuracy then Brier; Score ranks by lowest absolute error then pass rate.",
+      "The best fully successful run on a comparable dataset, for the selected primitive. Noul/Choice rank by accuracy then Brier; Score ranks by lowest absolute error then pass rate.",
     ],
     [
       "Trace and usage",
-      "A trace records a case’s provider request, response, and errors. Tokens, latency, and estimated cost cover the whole request, shared by its questions.",
+      "A trace records a case’s provider request, response, and errors. Tokens, latency, and estimated cost cover the whole request, shared by its primitives.",
     ],
   ];
   return `<dialog id="glossary-dialog" aria-labelledby="glossary-title"><div class="section-title"><h2 id="glossary-title">Evaluation glossary</h2><button id="close-glossary" type="button" autofocus>Close</button></div><dl class="glossary-terms">${terms.map(([term, meaning]) => `<dt>${esc(term)}</dt><dd>${esc(meaning)}</dd>`).join("")}</dl></dialog>`;
@@ -705,7 +716,7 @@ function shellStart() {
           : running
             ? "Running…"
             : `Run saved ${e.name}`;
-      return `<div class="sidebar-evaluation ${workspace.id === e.id ? "selected" : ""}"><a href="/evaluations/${e.id}/results" data-evaluation="${e.id}" class="nav-evaluation"><span>${esc(e.name)}</span><small>${e.questionCount} question${e.questionCount === 1 ? "" : "s"} · ${e.caseCount} cases</small></a><button type="button" class="sidebar-run ${running ? "is-running" : ""}" data-sidebar-run="${e.id}" aria-label="${running ? "Running" : "Run saved"} ${esc(e.name)}" aria-busy="${running}" title="${esc(title)}" ${disabled ? "disabled" : ""}>${running ? '<span class="run-spinner" aria-hidden="true"></span>' : '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>'}</button></div>`;
+      return `<div class="sidebar-evaluation ${workspace.id === e.id ? "selected" : ""}"><a href="/evaluations/${e.id}/results" data-evaluation="${e.id}" class="nav-evaluation"><span>${esc(e.name)}</span><small>${e.questionCount} primitive${e.questionCount === 1 ? "" : "s"} · ${e.caseCount} cases</small></a><button type="button" class="sidebar-run ${running ? "is-running" : ""}" data-sidebar-run="${e.id}" aria-label="${running ? "Running" : "Run saved"} ${esc(e.name)}" aria-busy="${running}" title="${esc(title)}" ${disabled ? "disabled" : ""}>${running ? '<span class="run-spinner" aria-hidden="true"></span>' : '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>'}</button></div>`;
     })
     .join(
       "",
@@ -780,7 +791,6 @@ async function navigate(
       throw Error("Unknown evaluation page.");
     let list: { evaluations: EvaluationSummary[]; configured: boolean };
     const previousEvaluation = workspace.id;
-    const previousRun = workspace.run?.id;
     const opened = await workspace.navigate(
       id,
       async () => {
@@ -792,34 +802,33 @@ async function navigate(
       },
     );
     if (!opened) return;
-    resetNoulQuality();
     tab = nextTab;
     evaluations = list!.evaluations;
     configured = list!.configured;
-    active = runId;
     requestedTraceCase = nextTab === "results" ? traceCase : null;
-    if (
-      nextTab === "results" &&
-      questionId &&
-      workspace.run?.suite.questions.some(
-        (question) => question.id === questionId,
-      )
-    )
-      selectedQuestion = questionId;
+    const document = opened === true ? null : opened;
+    if (nextTab === "results" && id && document) {
+      runHistory.open({
+        evaluationId: id,
+        runs: document.runs,
+        cursor: document.runCursor,
+        run: document.selectedRun,
+        selectedQuestionId:
+          questionId ??
+          (previousEvaluation === id
+            ? historySnapshot().selectedQuestionId
+            : draftQuestion),
+      });
+    } else {
+      await runHistory.send({
+        type: previousEvaluation === id && id ? "suspend" : "close",
+      });
+    }
     clearTrace();
     if (previousEvaluation !== id) {
-      historyLoadError = "";
-      selectedNoulCell = null;
       noulGridScrollLeft = 0;
+      comparisonHistoryOpen = false;
     }
-    historyLoadVersion++;
-    historyLoadingFor = null;
-    if (
-      previousEvaluation !== id ||
-      previousRun !== workspace.run?.id ||
-      nextTab !== "results"
-    )
-      resetComparison();
     schemaOpen = false;
     disclosures.clear();
     if (push)
@@ -838,7 +847,7 @@ async function navigate(
   }
 }
 function renderHome() {
-  root.innerHTML = `${shellStart()}<main class="home"><div class="intro"><div><h1>Evaluations</h1><p>Create a judgment, review its cases, and follow its results.</p></div><button id="new-evaluation" class="primary">New jeval</button></div><p id="notice" class="notice" role="status">${evaluations.length} saved evaluation${evaluations.length === 1 ? "" : "s"}</p><div class="home-toolbar"><label>Search evaluations<input id="search" type="search" value="${esc(search)}" placeholder="Search by name"></label><label>Show<select id="archive-filter"><option value="active">Active</option><option value="archived">Archived</option><option value="all">All evaluations</option></select></label><label>Question types<select id="question-type-filter"><option value="all">All types</option><option value="noul">Noul only</option><option value="choice">Choice only</option><option value="score">Score only</option><option value="mixed">Mixed primitives</option></select></label><label>Run status<select id="status-filter"><option value="all">All statuses</option><option value="never">Not run yet</option><option value="complete">Complete</option><option value="failed">Failed</option><option value="running">Running</option></select></label></div><div id="evaluation-list"></div><p class="hint">Each evaluation owns its definition, state schema, cases, and run history. Results from different evaluations are kept separate.</p></main></div>`;
+  root.innerHTML = `${shellStart()}<main class="home"><div class="intro"><div><h1>Evaluations</h1><p>Create a judgment, review its cases, and follow its results.</p></div><button id="new-evaluation" class="primary">New jeval</button></div><p id="notice" class="notice" role="status">${evaluations.length} saved evaluation${evaluations.length === 1 ? "" : "s"}</p><div class="home-toolbar"><label>Search evaluations<input id="search" type="search" value="${esc(search)}" placeholder="Search by name"></label><label>Show<select id="archive-filter"><option value="active">Active</option><option value="archived">Archived</option><option value="all">All evaluations</option></select></label><label>Primitive types<select id="question-type-filter"><option value="all">All types</option><option value="noul">Noul only</option><option value="choice">Choice only</option><option value="score">Score only</option><option value="mixed">Mixed primitives</option></select></label><label>Run status<select id="status-filter"><option value="all">All statuses</option><option value="never">Not run yet</option><option value="complete">Complete</option><option value="failed">Failed</option><option value="running">Running</option></select></label></div><div id="evaluation-list"></div><p class="hint">Each evaluation owns its definition, state schema, cases, and run history. Results from different evaluations are kept separate.</p></main></div>`;
   bindNavigation();
   renderEvaluationList();
   const scope = document.querySelector<HTMLSelectElement>("#archive-filter")!;
@@ -941,7 +950,7 @@ function renderEvaluationList() {
         (e.latestRun?.status ?? "never") === statusFilter),
   );
   document.querySelector("#evaluation-list")!.innerHTML = visible.length
-    ? `<div class="table-wrap"><table class="evaluation-table"><thead><tr><th>Evaluation</th><th>Questions</th><th>Cases</th><th>Latest result</th><th>Last run</th></tr></thead><tbody>${visible.map((e) => `<tr><td><a href="/evaluations/${e.id}/results" data-evaluation="${e.id}">${esc(e.name)}</a>${e.archivedAt ? ' <span class="type-badge">Archived</span>' : ""}</td><td>${e.questionCount} · ${e.questionTypes.length ? esc(e.questionTypes.join(", ")) : "None yet"}</td><td>${e.caseCount}</td><td>${e.latestRun ? `${e.latestRun.status === "complete" && e.latestRun.metrics.accuracy !== null && e.questionCount === 1 ? `${(e.latestRun.metrics.accuracy * 100).toFixed(0)}% ${e.latestRun.metrics.type === "score" ? "pass rate" : "accuracy"}` : `${runOutcomeMarkup(e.latestRun.outcome ?? e.latestRun.status)}${e.questionCount > 1 ? " · View questions" : ""}`}` : "Not run yet"}</td><td>${e.latestRun ? new Date(e.latestRun.createdAt).toLocaleString() : "—"}${e.archivedAt ? `<button data-restore="${e.id}" data-revision="${e.revision}" type="button" aria-label="Restore ${esc(e.name)}">Restore</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
+    ? `<div class="table-wrap"><table class="evaluation-table"><thead><tr><th>Evaluation</th><th>Primitives</th><th>Cases</th><th>Latest result</th><th>Last run</th></tr></thead><tbody>${visible.map((e) => `<tr><td><a href="/evaluations/${e.id}/results" data-evaluation="${e.id}">${esc(e.name)}</a>${e.archivedAt ? ' <span class="type-badge">Archived</span>' : ""}</td><td>${e.questionCount} · ${e.questionTypes.length ? esc(e.questionTypes.join(", ")) : "None yet"}</td><td>${e.caseCount}</td><td>${e.latestRun ? `${e.latestRun.status === "complete" && e.latestRun.metrics.accuracy !== null && e.questionCount === 1 ? `${(e.latestRun.metrics.accuracy * 100).toFixed(0)}% ${e.latestRun.metrics.type === "score" ? "pass rate" : "accuracy"}` : `${runOutcomeMarkup(e.latestRun.outcome ?? e.latestRun.status)}${e.questionCount > 1 ? " · View primitives" : ""}`}` : "Not run yet"}</td><td>${e.latestRun ? new Date(e.latestRun.createdAt).toLocaleString() : "—"}${e.archivedAt ? `<button data-restore="${e.id}" data-revision="${e.revision}" type="button" aria-label="Restore ${esc(e.name)}">Restore</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
     : `<div class="empty"><h2>No evaluations match.</h2><p>Try a different search or create a new evaluation.</p></div>`;
   bindNavigation();
   root.querySelectorAll<HTMLButtonElement>("[data-restore]").forEach(
@@ -1055,12 +1064,42 @@ function refreshCaseState() {
 }
 let diagnosisAnimations: ReturnType<typeof animate>[] = [];
 let diagnosisRenderPending = false;
+let historyRenderHold: symbol | null = null;
+let historyRenderDeferred = false;
 function renderBackgroundUpdate() {
   if (diagnosisAnimations.length) {
     diagnosisRenderPending = true;
     return;
   }
   render();
+}
+runHistory.subscribe((snapshot) => {
+  queueMicrotask(() => {
+    if (
+      tab !== "results" ||
+      snapshot !== historySnapshot() ||
+      snapshot.evaluationId !== workspace.id
+    )
+      return;
+    if (historyRenderHold) {
+      historyRenderDeferred = true;
+      return;
+    }
+    renderBackgroundUpdate();
+  });
+});
+function beginHistoryRenderHold() {
+  const token = Symbol("history selection");
+  historyRenderHold = token;
+  historyRenderDeferred = false;
+  return token;
+}
+function releaseHistoryRenderHold(token: symbol, rendered: boolean) {
+  if (historyRenderHold !== token) return;
+  historyRenderHold = null;
+  const deferred = historyRenderDeferred;
+  historyRenderDeferred = false;
+  if (deferred && !rendered) renderBackgroundUpdate();
 }
 function renderDiagnosisChange(shouldAnimate: boolean) {
   const previousContentTop = document
@@ -1118,24 +1157,43 @@ function renderDiagnosisChange(shouldAnimate: boolean) {
 }
 async function selectHistoryRun(
   runId: string,
-  cell: { key: string; runId: string; caseId: string } | null = null,
+  cell: { runId: string; caseId: string } | null = null,
   animateDiagnosis = false,
   restoreFocus: string | null = null,
 ) {
-  const id = workspace.id;
-  const previousDataset = workspace.runs.find(
-    (item) => item.id === workspace.run?.id,
+  const renderToken = beginHistoryRenderHold();
+  const id = historySnapshot().evaluationId;
+  const previousDataset = historySnapshot().runs.find(
+    (item) => item.id === historySnapshot().run?.id,
   )?.datasetKey;
-  selectedNoulCell = cell;
   clearTrace();
-  resetComparison();
+  historyFocusRestore = restoreFocus;
+  historyFocusCommitted = false;
+  historyFocusOwner = renderToken;
   try {
-    if (!(await workspace.selectRun(runId))) return;
-    const nextDataset = workspace.runs.find(
-      (item) => item.id === workspace.run?.id,
+    const transition = await runHistory.send(
+      cell
+        ? { type: "select-case", runId, caseId: cell.caseId }
+        : { type: "select-run", runId },
+    );
+    if (transition.status !== "committed") {
+      if (historyFocusOwner === renderToken) {
+        historyFocusRestore = null;
+        historyFocusCommitted = false;
+        historyFocusOwner = null;
+      }
+      releaseHistoryRenderHold(renderToken, false);
+      if (transition.status === "failed")
+        notify(
+          historyFailure("run")?.detail ?? "Could not load the selected run.",
+          true,
+        );
+      return;
+    }
+    const nextDataset = transition.snapshot.runs.find(
+      (item) => item.id === transition.snapshot.run?.id,
     )?.datasetKey;
     if (previousDataset !== nextDataset) noulGridScrollLeft = 0;
-    active = runId;
     tab = "results";
     history.pushState(
       {},
@@ -1143,12 +1201,33 @@ async function selectHistoryRun(
       `/evaluations/${workspace.id}/results?run=${encodeURIComponent(runId)}`,
     );
     renderDiagnosisChange(animateDiagnosis);
+    releaseHistoryRenderHold(renderToken, true);
     if (restoreFocus)
       document.querySelector<HTMLElement>(restoreFocus)?.focus({
         preventScroll: true,
       });
+    if (historyFocusOwner === renderToken) historyFocusCommitted = true;
+    if (
+      historyFocusOwner === renderToken &&
+      transition.snapshot.historyStatus !== "loading" &&
+      transition.snapshot.baseline.status !== "loading" &&
+      transition.snapshot.baseline.status !== "pending-history" &&
+      transition.snapshot.noulQuality.status !== "loading" &&
+      !transition.snapshot.pendingRunId
+    ) {
+      historyFocusRestore = null;
+      historyFocusCommitted = false;
+      historyFocusOwner = null;
+    }
   } catch (error) {
-    if (workspace.id === id) notify((error as Error).message, true);
+    if (historyFocusOwner === renderToken) {
+      historyFocusRestore = null;
+      historyFocusCommitted = false;
+      historyFocusOwner = null;
+    }
+    releaseHistoryRenderHold(renderToken, false);
+    if (historySnapshot().evaluationId === id)
+      notify((error as Error).message, true);
   }
 }
 async function selectNoulCase(
@@ -1156,11 +1235,10 @@ async function selectNoulCase(
   caseId: string,
   animateDiagnosis = true,
 ) {
-  const run = workspace.run;
+  const run = historySnapshot().run;
   const question = historyQuestion(run);
   if (!run || question?.type !== "noul") return;
   const cell = {
-    key: currentNoulQualityKey(run, question.id),
     runId,
     caseId,
   };
@@ -1168,144 +1246,15 @@ async function selectNoulCase(
     document.querySelector<HTMLElement>(".noul-grid-scroll")?.scrollLeft ??
     noulGridScrollLeft;
   if (run.id === runId) {
-    selectedNoulCell = cell;
+    const renderToken = beginHistoryRenderHold();
+    await runHistory.send({ type: "select-case", runId, caseId });
     renderDiagnosisChange(animateDiagnosis);
+    releaseHistoryRenderHold(renderToken, true);
     return;
   }
   await selectHistoryRun(runId, cell, animateDiagnosis);
 }
-async function loadCompleteHistory() {
-  const id = workspace.id;
-  if (
-    !id ||
-    tab !== "results" ||
-    historyLoadError ||
-    workspace.runCursor === null ||
-    historyLoadingFor === id
-  )
-    return;
-  const version = ++historyLoadVersion;
-  historyLoadingFor = id;
-  document.querySelector("#history-load-status")!.textContent =
-    "Loading older run summaries.";
-  try {
-    while (
-      workspace.id === id &&
-      tab === "results" &&
-      version === historyLoadVersion &&
-      workspace.runCursor !== null
-    ) {
-      if (!(await workspace.loadMoreRuns())) break;
-      if (workspace.id === id && tab === "results") renderBackgroundUpdate();
-    }
-  } catch (error) {
-    if (workspace.id === id && tab === "results") {
-      historyLoadError = (error as Error).message;
-      notify((error as Error).message, true);
-    }
-  } finally {
-    if (historyLoadingFor === id) historyLoadingFor = null;
-    if (
-      workspace.id === id &&
-      tab === "results" &&
-      version === historyLoadVersion
-    )
-      renderBackgroundUpdate();
-  }
-}
-async function loadComparisonBaseline() {
-  const run = workspace.run;
-  const id = workspace.id;
-  if (
-    !id ||
-    tab !== "results" ||
-    !run ||
-    workspace.runCursor !== null ||
-    historyLoadingFor === id ||
-    comparisonBaselineFor === run.id
-  )
-    return;
-  const baseline = previousComparableRun(workspace.runs, run.id);
-  comparisonBaselineFor = run.id;
-  comparisonBaseline = null;
-  comparisonBaselineError = "";
-  if (!baseline) {
-    comparisonBaselineState = "none";
-    render();
-    return;
-  }
-  comparisonBaselineState = "loading";
-  renderBackgroundUpdate();
-  const selectedId = run.id;
-  try {
-    const payload = await api(
-      `/api/runs/${encodeURIComponent(baseline.id)}/view`,
-    );
-    if (
-      workspace.id !== id ||
-      tab !== "results" ||
-      workspace.run?.id !== selectedId ||
-      comparisonBaselineFor !== selectedId
-    )
-      return;
-    comparisonBaseline = payload.run;
-    comparisonBaselineState = "ready";
-  } catch (error) {
-    if (
-      workspace.id !== id ||
-      workspace.run?.id !== selectedId ||
-      comparisonBaselineFor !== selectedId
-    )
-      return;
-    comparisonBaselineState = "error";
-    comparisonBaselineError = (error as Error).message;
-  }
-  renderBackgroundUpdate();
-}
-async function loadNoulQualityHistory() {
-  const id = workspace.id;
-  const run = workspace.run;
-  const question = historyQuestion(run);
-  if (!id || !run || question?.type !== "noul") return;
-  const summary = workspace.runs.find((item) => item.id === run.id);
-  if (!summary) return;
-  const key = currentNoulQualityKey(run, question.id);
-  if (
-    noulQualityKey === key &&
-    (noulQualityState === "loading" ||
-      noulQualityState === "ready" ||
-      noulQualityState === "error")
-  )
-    return;
-  const request = ++noulQualityRequest;
-  noulQualityKey = key;
-  noulQualityState = "loading";
-  noulQualityError = "";
-  render();
-  try {
-    const query = new URLSearchParams({
-      question: question.id,
-      dataset: summary.datasetKey,
-    });
-    const payload = (await api(
-      `/api/evaluations/${encodeURIComponent(id)}/noul-quality?${query}`,
-    )) as NoulQualityHistory;
-    if (
-      request !== noulQualityRequest ||
-      workspace.id !== id ||
-      tab !== "results"
-    )
-      return;
-    noulQuality = payload;
-    noulQualityState = "ready";
-  } catch (error) {
-    if (request !== noulQualityRequest || workspace.id !== id) return;
-    noulQualityState = "error";
-    noulQualityError = (error as Error).message;
-  }
-  renderBackgroundUpdate();
-}
-function mountHistorySurface() {
+function mountHistorySurface(presentation: RunHistoryPresentation) {
   if (tab !== "results" || !workspace.id) return;
   const overview = document.querySelector<HTMLElement>(
     "#question-overview-chart",
@@ -1315,18 +1264,16 @@ function mountHistorySurface() {
   const resources = document.querySelector<HTMLElement>(
     "#resource-history-chart",
   );
-  const question = historyQuestion(workspace.run);
-  if (status && resources && workspace.runs.length)
+  const history = historySnapshot();
+  if (status && resources && presentation.runs.length)
     disposeHistoryCharts = mountRunHistoryCharts({
       overview: overview ?? undefined,
       quality: quality ?? undefined,
       status,
       resources,
-      runs: workspace.runs,
-      selectedId: workspace.run?.id,
+      presentation,
+      selectedId: history.run?.id,
       evaluationId: workspace.id,
-      questionId: question?.id,
-      showBest: workspace.runCursor === null && !historyLoadError,
       resourceMetric,
       onSelect: (runId, source, ariaLabel) =>
         void selectHistoryRun(
@@ -1346,16 +1293,22 @@ function mountHistorySurface() {
   document
     .querySelector<HTMLButtonElement>("#retry-history")
     ?.addEventListener("click", () => {
-      historyLoadError = "";
-      render();
+      void runHistory.send({ type: "retry", target: "history" });
     });
   document
     .querySelector<HTMLButtonElement>("#retry-noul-quality")
     ?.addEventListener("click", () => {
-      noulQualityRequest++;
-      noulQualityState = "idle";
-      noulQualityError = "";
-      render();
+      void runHistory.send({ type: "retry", target: "noul-quality" });
+    });
+  document
+    .querySelector<HTMLButtonElement>("#retry-run")
+    ?.addEventListener("click", () => {
+      void runHistory.send({ type: "retry", target: "run" });
+    });
+  document
+    .querySelector<HTMLButtonElement>("#retry-baseline")
+    ?.addEventListener("click", () => {
+      void runHistory.send({ type: "retry", target: "baseline" });
     });
   document
     .querySelector<HTMLSelectElement>("#resource-metric")
@@ -1367,11 +1320,13 @@ function mountHistorySurface() {
   document
     .querySelector<HTMLSelectElement>("#history-question")
     ?.addEventListener("change", (event) => {
-      selectedQuestion = (event.currentTarget as HTMLSelectElement).value;
+      const questionId = (event.currentTarget as HTMLSelectElement).value;
       clearTrace();
-      selectedNoulCell = null;
       noulGridScrollLeft = 0;
-      render();
+      void runHistory.send({
+        type: "select-question",
+        questionId,
+      });
     });
   document
     .querySelector<HTMLSelectElement>("#history-run-picker")
@@ -1427,16 +1382,30 @@ function mountHistorySurface() {
   const qualityScroll =
     document.querySelector<HTMLElement>(".noul-grid-scroll");
   if (qualityScroll) qualityScroll.scrollLeft = noulGridScrollLeft;
-  if (selectedNoulCell) {
+  if (history.selectedCase) {
     const target = document.querySelector<HTMLButtonElement>(
-      `[data-quality-run="${CSS.escape(selectedNoulCell.runId)}"][data-quality-case="${CSS.escape(selectedNoulCell.caseId)}"]`,
+      `[data-quality-run="${CSS.escape(history.selectedCase.runId)}"][data-quality-case="${CSS.escape(history.selectedCase.caseId)}"]`,
     );
     if (target && document.activeElement === document.body)
       target.focus({ preventScroll: true });
   }
-  void loadCompleteHistory();
-  void loadComparisonBaseline();
-  void loadNoulQualityHistory();
+  if (historyFocusRestore) {
+    document.querySelector<HTMLElement>(historyFocusRestore)?.focus({
+      preventScroll: true,
+    });
+    if (
+      historyFocusCommitted &&
+      history.historyStatus !== "loading" &&
+      history.baseline.status !== "loading" &&
+      history.baseline.status !== "pending-history" &&
+      history.noulQuality.status !== "loading" &&
+      !history.pendingRunId
+    ) {
+      historyFocusRestore = null;
+      historyFocusCommitted = false;
+      historyFocusOwner = null;
+    }
+  }
 }
 function render() {
   if (disclosures.blocked()) return;
@@ -1451,37 +1420,89 @@ function render() {
     return;
   }
   const q =
-    workspace.suite.questions!.find((q) => q.id === selectedQuestion) ??
+    workspace.suite.questions!.find((q) => q.id === draftQuestion) ??
     workspace.suite.questions![0];
-  if (q && (tab === "definition" || tab === "cases")) selectedQuestion = q.id;
+  if (q && (tab === "definition" || tab === "cases")) draftQuestion = q.id;
   const c = workspace.suite.cases[workspace.selected];
   const expectation = q && c?.expectations?.[q.id];
-  const originalRun = workspace.run;
-  if (originalRun && tab === "results") {
-    const questions = originalRun.suite.questions;
-    if (!questions.some((q) => q.id === selectedQuestion))
-      selectedQuestion = questions[0]?.id ?? "";
-  }
+  const originalRun = historySnapshot().run;
   const run = originalRun ?? null;
+  const resultQuestionId = historySnapshot().selectedQuestionId;
   const resultQuestion = run?.suite.questions.find(
-    (q) => q.id === selectedQuestion,
+    (q) => q.id === resultQuestionId,
   );
-  const resultRows = run ? questionResults(run, selectedQuestion) : [];
-  const m = run ? metrics(run, selectedQuestion) : null;
-  const historyMarkup = runHistoryMarkup(run);
+  const resultRows = run ? questionResults(run, resultQuestionId) : [];
+  const m = run ? metrics(run, resultQuestionId) : null;
+  const hasPrimitiveResults =
+    resultQuestion?.type === "choice" || resultQuestion?.type === "score";
+  const requestedResultCase =
+    hasPrimitiveResults &&
+    requestedTraceCase &&
+    resultRows.some((row) => row.case.id === requestedTraceCase)
+      ? requestedTraceCase
+      : null;
+  const currentPrimitiveSelection = primitiveResultSelection;
+  let selectedPrimitiveCase: string | null = null;
+  if (hasPrimitiveResults) {
+    selectedPrimitiveCase =
+      currentPrimitiveSelection &&
+      currentPrimitiveSelection.runId === run?.id &&
+      currentPrimitiveSelection.questionId === resultQuestionId &&
+      resultRows.some((row) => row.case.id === currentPrimitiveSelection.caseId)
+        ? currentPrimitiveSelection.caseId
+        : (requestedResultCase ??
+          defaultPrimitiveCaseId(resultRows, resultQuestion.type));
+  }
+  if (run && hasPrimitiveResults && selectedPrimitiveCase)
+    primitiveResultSelection = {
+      runId: run.id,
+      questionId: resultQuestionId,
+      caseId: selectedPrimitiveCase,
+    };
+  const primitiveMarkup =
+    run && hasPrimitiveResults && m && selectedPrimitiveCase
+      ? primitiveResultsMarkup(
+          run,
+          resultQuestion,
+          resultRows,
+          m,
+          selectedPrimitiveCase,
+        )
+      : "";
+  const historyPresentation = prepareRunHistory(historySnapshot().runs, {
+    selectedQuestionId: resultQuestionId,
+    showBest: historySnapshot().historyStatus === "ready",
+  });
+  const historyMarkup = runHistoryMarkup(run, historyPresentation);
+  const selectedRunMarkup = `<div id="selected-run-results" class="results-panel primary-results"><div class="section-title"><div><h2>Case results</h2>${run ? `<p>${new Date(run.createdAt).toLocaleString()} · ${esc(run.suite.model)} · ${runOutcomeMarkup(runOutcome(originalRun!))}</p>` : ""}</div>${run ? `<a class="button" href="/api/runs/${run.id}/export" download>Export JSON</a>` : ""}</div>
+ ${run ? `<label class="result-question-picker">Primitive<select id="result-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === resultQuestionId ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>` : ""}${!run ? `<div class="empty"><h3>Your first run starts here.</h3><p>${workspace.suite.cases.length ? "Review your cases and expected answers, then run the evaluation." : "Start with a primitive in Definition, then add examples in Cases."}</p><p>Noul judges yes/no; Choice selects an option; Score rates against ordered levels. Correctness comes from your answer key.</p></div>` : `${runOutcome(originalRun!) === "partial" ? '<p class="run-outcome-note">Some answers failed. Valid answers are available below; this run cannot qualify as best.</p>' : runOutcome(originalRun!) === "failed" ? '<p class="run-outcome-note">No valid answers are available. Open a case trace to inspect the error.</p>' : ""}${hasPrimitiveResults ? primitiveMarkup : `<dl class="summary"><div><dt>Correct</dt><dd>${m!.correct} / ${m!.total}</dd></div><div><dt>Accuracy</dt><dd>${m!.accuracy === null ? "Incomplete" : `${(m!.accuracy * 100).toFixed(0)}%`}</dd></div><div><dt>Brier error ↓</dt><dd>${m!.brier?.toFixed(3) ?? "—"}</dd></div></dl>${metricDetails(resultQuestion, m!)}<div class="table-wrap"><table><thead><tr>${resultHeaders(resultQuestion)}</tr></thead><tbody>${resultRows.map((row, i) => resultRow(row, i, resultQuestion)).join("")}</tbody></table></div>`}<div id="trace">${traceMarkup(run.id, resultQuestionId)}</div><details class="run-technical-details"><summary>Run details and resources</summary><p class="run-meta"><strong>Resources:</strong> ${m!.inputTokens} input / ${m!.outputTokens} output tokens · ${(m!.latencyMs / 1000).toFixed(2)}s summed request time · ${money(m!.cost)} estimated</p><h3>Saved primitive and cases</h3><pre>${esc(JSON.stringify(run.suite, null, 2))}</pre></details>`}
+ </div>`;
+  const resultsMarkup = hasPrimitiveResults
+    ? `${selectedRunMarkup}<details class="comparison-history" ${comparisonHistoryOpen ? "open" : ""}><summary><strong>Compare saved runs</strong><span>Trends, changes, cost, tokens, and latency</span></summary>${historyMarkup}</details>`
+    : `${historyMarkup}${selectedRunMarkup}`;
   root.innerHTML = `${shellStart()}
- <main><div class="intro"><div><div class="jeval-title"><h1>${esc(workspace.suite.name)}</h1><button id="about-jeval" type="button" aria-haspopup="dialog" ${workspace.suite.description?.trim() ? "" : "hidden"}>About this jeval</button></div><p>${workspace.suite.questions!.length} question${workspace.suite.questions!.length === 1 ? "" : "s"} · ${workspace.suite.cases.length} cases<span id="save-state">${workspace.dirty ? " · Unsaved changes" : ""}</span></p></div><div class="actions"><button id="save" class="primary">Save changes</button><button id="run" class="primary" aria-busy="${isRunning(workspace.id!)}" ${workspace.archivedAt || isRunning(workspace.id!) ? "disabled" : ""}>${isRunning(workspace.id!) ? '<span class="run-spinner" aria-hidden="true"></span><span class="sr-only">Running evaluation</span>' : "Run evaluation"}</button></div></div>
+ <main><div class="intro"><div><div class="jeval-title"><h1>${esc(workspace.suite.name)}</h1><button id="about-jeval" type="button" aria-haspopup="dialog" ${workspace.suite.description?.trim() ? "" : "hidden"}>About this jeval</button></div><p>${workspace.suite.questions!.length} primitive${workspace.suite.questions!.length === 1 ? "" : "s"} · ${workspace.suite.cases.length} cases<span id="save-state">${workspace.dirty ? " · Unsaved changes" : ""}</span></p></div><div class="actions"><button id="save" class="primary">Save changes</button><button id="run" class="primary" aria-busy="${isRunning(workspace.id!)}" ${workspace.archivedAt || isRunning(workspace.id!) ? "disabled" : ""}>${isRunning(workspace.id!) ? '<span class="run-spinner" aria-hidden="true"></span><span class="sr-only">Running evaluation</span>' : "Run evaluation"}</button></div></div>
  <div id="about-popover" popover="auto" role="dialog" aria-labelledby="about-title"><div class="section-title"><h2 id="about-title">About this jeval</h2><button id="close-about" type="button" aria-label="Close description" autofocus>Close</button></div><p id="jeval-description" class="jeval-description">${esc(workspace.suite.description)}</p></div><dialog id="about-dialog" aria-labelledby="about-mobile-title"><div class="section-title"><h2 id="about-mobile-title">About this jeval</h2><button id="close-about-mobile" type="button" aria-label="Close description" autofocus>Close</button></div><p id="mobile-description" class="jeval-description">${esc(workspace.suite.description)}</p></dialog><p id="notice" class="notice" role="status">${workspace.archivedAt ? "Archived · Restore to run again." : ""}</p>
- <nav class="evaluation-tabs" aria-label="Evaluation pages">${["results", "cases", "definition"].map((t) => `<a href="/evaluations/${workspace.id}/${t}" data-tab="${t}" ${tab === t ? 'aria-current="page"' : ""}>${t[0].toUpperCase() + t.slice(1)}</a>`).join("")}</nav><div class="workspace" data-page="${tab}"><section class="editor"><div class="definition-panel"><h2>Definition</h2><label>Evaluation name<input data-suite="name" value="${esc(workspace.suite.name)}"></label><label>Description <span class="hint">Optional</span><textarea data-suite="description" rows="5" maxlength="20000" placeholder="Describe what this jeval tests, its scope, and what a good result means.">${esc(workspace.suite.description)}</textarea></label><label>${sdkLabel("Model", "model")}<input data-suite="model" value="${esc(workspace.suite.model)}"></label><div class="section-title"><h2>Questions</h2><button id="add-question" class="primary" type="button" aria-haspopup="dialog" aria-controls="authoring-dialog">Add question</button></div><nav class="case-list" aria-label="Evaluation questions">${workspace.suite.questions!.map((item) => `<button data-question-id="${esc(item.id)}" class="case ${item.id === q?.id ? "selected" : ""}" ${item.id === q?.id ? 'aria-current="true"' : ""}><span>${esc(item.name)}</span><small>${esc(item.type)}</small></button>`).join("")}</nav>${questionEditor(q)}
+ <nav class="evaluation-tabs" aria-label="Evaluation pages">${["results", "cases", "definition"].map((t) => `<a href="/evaluations/${workspace.id}/${t}" data-tab="${t}" ${tab === t ? 'aria-current="page"' : ""}>${t[0].toUpperCase() + t.slice(1)}</a>`).join("")}</nav><div class="workspace" data-page="${tab}"><section class="editor"><div class="definition-panel"><h2>Definition</h2><label>Evaluation name<input data-suite="name" value="${esc(workspace.suite.name)}"></label><label>Description <span class="hint">Optional</span><textarea data-suite="description" rows="5" maxlength="20000" placeholder="Describe what this jeval tests, its scope, and what a good result means.">${esc(workspace.suite.description)}</textarea></label><label>${sdkLabel("Model", "model")}<input data-suite="model" value="${esc(workspace.suite.model)}"></label><div class="section-title"><h2>Primitives</h2><button id="add-question" class="primary" type="button" aria-haspopup="dialog" aria-controls="authoring-dialog">Add primitive</button></div><nav class="case-list" aria-label="Evaluation primitives">${workspace.suite.questions!.map((item) => `<button data-question-id="${esc(item.id)}" class="case ${item.id === q?.id ? "selected" : ""}" ${item.id === q?.id ? 'aria-current="true"' : ""}><span>${esc(item.name)}</span><small>${esc(item.type)}</small></button>`).join("")}</nav>${questionEditor(q, workspace.suite.stateSchema ?? [])}
 
- ${schemaEditor()}<div class="archive-action"><h2>${workspace.archivedAt ? "Archived evaluation" : "Archive evaluation"}</h2><p class="hint">${workspace.archivedAt ? "Restore to show this evaluation in the active list and run its questions again." : "Hide this evaluation from the active list. Its cases and run history are preserved. Save changes before archiving."}</p><button id="archive-evaluation" type="button" ${workspace.dirty ? "disabled" : ""}>${workspace.archivedAt ? "Restore evaluation" : "Archive evaluation"}</button></div></div><div class="cases-panel">
- ${q ? `<label>Question to label<select id="case-question">${workspace.suite.questions!.map((item) => `<option value="${esc(item.id)}" ${item.id === q.id ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>` : '<p class="hint">Add questions in Definition to label your cases.</p>'}<div class="section-title"><h2>Cases <span>${workspace.suite.cases.length}</span></h2><button id="add" class="primary" aria-haspopup="dialog" aria-controls="authoring-dialog">Add case</button></div><nav class="case-list" aria-label="Evaluation cases">${workspace.suite.cases.map((item, i) => `<button class="case ${i === workspace.selected ? "selected" : ""}" data-index="${i}"><span>${esc(item.name)}</span><small>${q && item.expectations?.[q.id] ? esc(expectationLabel(q, item.expectations[q.id])) : "Needs expected answer"}</small></button>`).join("")}</nav>
+ ${schemaEditor()}<div class="archive-action"><h2>${workspace.archivedAt ? "Archived evaluation" : "Archive evaluation"}</h2><p class="hint">${workspace.archivedAt ? "Restore to show this evaluation in the active list and run its primitives again." : "Hide this evaluation from the active list. Its cases and run history are preserved. Save changes before archiving."}</p><button id="archive-evaluation" type="button" ${workspace.dirty ? "disabled" : ""}>${workspace.archivedAt ? "Restore evaluation" : "Archive evaluation"}</button></div></div><div class="cases-panel">
+ ${q ? `<label>Expected answer for<select id="case-question">${workspace.suite.questions!.map((item) => `<option value="${esc(item.id)}" ${item.id === q.id ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label>` : '<p class="hint">Add primitives in Definition to label your cases.</p>'}<div class="section-title"><h2>Cases <span>${workspace.suite.cases.length}</span></h2><button id="add" class="primary" aria-haspopup="dialog" aria-controls="authoring-dialog">Add case</button></div><nav class="case-list" aria-label="Evaluation cases">${workspace.suite.cases.map((item, i) => `<button class="case ${i === workspace.selected ? "selected" : ""}" data-index="${i}"><span>${esc(item.name)}</span><small>${q && item.expectations?.[q.id] ? esc(expectationLabel(q, item.expectations[q.id])) : "Needs expected answer"}</small></button>`).join("")}</nav>
  ${c ? `<div class="case-editor"><label>Case name<input data-case="name" value="${esc(c.name)}"></label><div id="state-panel">${caseStateEditor(c.state)}</div>${q ? `<label>Expected answer${q.type === "score" ? `<input data-case="expected" type="number" min="0" max="${q.criteria.length - 1}" step="any" value="${esc(expectation?.value)}"><span class="hint">${q.criteria.map((level, i) => `${i}: ${esc(level)}`).join(" · ")}</span>` : `<select data-case="expected">${expectationOptions(q, expectation)}</select>`}</label>${q.type === "score" ? `<label>Tolerance <span class="hint">Optional · default 0.5 levels</span><input data-case="tolerance" type="number" min="0" max="${q.criteria.length - 1}" step="0.1" value="${esc(expectation?.tolerance)}" ${!expectation ? "disabled" : ""}></label>` : ""}<label>Why this answer?<textarea data-case="rationale" rows="2" ${!expectation ? "disabled" : ""}>${esc(expectation?.rationale)}</textarea></label>` : ""}<button id="remove" class="danger">Remove case</button></div>` : `<p class="hint">No cases yet. Add a case to enter state and an expected answer.</p>`}</div></section>
- <section class="results">${historyMarkup}<div id="selected-run-results" class="results-panel"><div class="section-title"><h2>Selected run details</h2>${run ? `<a class="button" href="/api/runs/${run.id}/export" download>Export JSON</a>` : ""}</div>
- ${run ? `<label>Result question<select id="result-question">${run.suite.questions.map((item) => `<option value="${esc(item.id)}" ${item.id === (run.suite.questions.find((x) => x.id === selectedQuestion)?.id ?? run.suite.questions[0]?.id) ? "selected" : ""}>${esc(item.name)} · ${esc(item.type)}</option>`).join("")}</select></label><p class="hint">Correctness metrics apply to the selected question. Tokens, latency and cost cover the whole request.</p>` : ""}${!run ? `<div class="empty"><h3>Your first run starts here.</h3><p>${workspace.suite.cases.length ? "Review your cases and expected answers, then run the evaluation." : "Start with a question in Definition, then add examples in Cases."}</p><p>Noul judges yes/no; Choice selects an option; Score rates against ordered levels. Correctness comes from your answer key.</p></div>` : `<div class="run-caption"><strong>${esc(run.suite.name)}</strong><span>${new Date(run.createdAt).toLocaleString()} · ${runOutcomeMarkup(runOutcome(originalRun!))}</span></div>${runOutcome(originalRun!) === "partial" ? '<p class="run-outcome-note">Some answers failed. Valid answers are available below; this run cannot qualify as best.</p>' : runOutcome(originalRun!) === "failed" ? '<p class="run-outcome-note">No valid answers are available. Open a case trace to inspect the error.</p>' : ""}<dl class="summary"><div><dt>${resultQuestion?.type === "score" ? "Within tolerance" : "Correct"}</dt><dd>${m!.correct} / ${m!.total}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Pass rate" : "Accuracy"}</dt><dd>${m!.accuracy === null ? "Incomplete" : `${(m!.accuracy * 100).toFixed(0)}%`}</dd></div><div><dt>${resultQuestion?.type === "score" ? "Mean absolute error ↓" : resultQuestion?.type === "choice" ? "Multiclass Brier ↓" : "Brier error ↓"}</dt><dd>${(resultQuestion?.type === "score" ? m!.meanAbsoluteError : m!.brier)?.toFixed(3) ?? "—"}</dd></div></dl><p class="run-meta">${m!.inputTokens} input / ${m!.outputTokens} output tokens · ${(m!.latencyMs / 1000).toFixed(2)}s summed request time · ${money(m!.cost)} estimated</p>${metricDetails(resultQuestion, m!)}<div class="table-wrap"><table><thead><tr>${resultHeaders(resultQuestion)}</tr></thead><tbody>${resultRows.map((row, i) => resultRow(row, i, resultQuestion)).join("")}</tbody></table></div><div id="trace">${traceMarkup(run.id, selectedQuestion)}</div><details><summary>Saved question and cases</summary><pre>${esc(JSON.stringify(run.suite, null, 2))}</pre></details>`}
- </div></section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
+ <section class="results">${resultsMarkup}</section></div><footer>Local by default · Model probabilities are not proof of correctness · Example answer keys use an authored definition</footer></main></div>`;
   bindNavigation();
-  mountHistorySurface();
+  const comparisonHistory = document.querySelector<HTMLDetailsElement>(
+    ".comparison-history",
+  );
+  comparisonHistory?.addEventListener("toggle", () => {
+    comparisonHistoryOpen = comparisonHistory.open;
+    if (comparisonHistory.open) mountHistorySurface(historyPresentation);
+    else {
+      disposeHistoryCharts?.();
+      disposeHistoryCharts = null;
+    }
+  });
+  if (!comparisonHistory || comparisonHistory.open)
+    mountHistorySurface(historyPresentation);
   const aboutButton =
     document.querySelector<HTMLButtonElement>("#about-jeval")!;
   const aboutPopover = document.querySelector<HTMLElement>("#about-popover")!;
@@ -1542,7 +1563,7 @@ function render() {
         );
       if ("instructions" in value) {
         upsertQuestion(workspace.suite, value);
-        selectedQuestion = value.id;
+        draftQuestion = value.id;
       } else {
         workspace.suite.cases.push(value);
         workspace.selected = workspace.suite.cases.length - 1;
@@ -1710,7 +1731,7 @@ function render() {
     .querySelector<HTMLButtonElement>("#remove-question")
     ?.addEventListener("click", () => {
       removeQuestion(workspace.suite, q!.id);
-      selectedQuestion = workspace.suite.questions[0]?.id ?? "";
+      draftQuestion = workspace.suite.questions[0]?.id ?? "";
       markDirty();
       render();
       document.querySelector<HTMLButtonElement>("#add-question")?.focus();
@@ -1718,7 +1739,7 @@ function render() {
   root.querySelectorAll<HTMLElement>("[data-question-id]").forEach(
     (el) =>
       (el.onclick = () => {
-        selectedQuestion = el.dataset.questionId!;
+        draftQuestion = el.dataset.questionId!;
         render();
       }),
   );
@@ -1726,39 +1747,71 @@ function render() {
     const select = document.querySelector<HTMLSelectElement>(selector);
     if (select)
       select.onchange = () => {
-        selectedQuestion = select.value;
+        const questionId = select.value;
         clearTrace();
-        render();
-        document.querySelector<HTMLSelectElement>(selector)?.focus();
+        if (selector === "#result-question")
+          void runHistory
+            .send({
+              type: "select-question",
+              questionId,
+            })
+            .then(() =>
+              document.querySelector<HTMLSelectElement>(selector)?.focus(),
+            );
+        else {
+          render();
+          document.querySelector<HTMLSelectElement>(selector)?.focus();
+        }
       };
   }
   root
     .querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-question]")
-    .forEach(
-      (el) =>
-        (el.oninput = () => {
-          const question = workspace.suite.questions!.find(
-            (item) => item.id === q?.id,
+    .forEach((el) => {
+      if (el instanceof HTMLTextAreaElement && el.matches(".question-input"))
+        fitTextareaToContent(el);
+      el.oninput = () => {
+        if (
+          el instanceof HTMLTextAreaElement &&
+          el.matches(".question-input")
+        ) {
+          fitTextareaToContent(el);
+          const references = root.querySelector<HTMLElement>(
+            "[data-question-references]",
           );
-          if (!question) {
-            notify(
-              "This question was removed. Open Definition to edit another question.",
-              true,
+          if (references && q)
+            references.outerHTML = questionReferencesMarkup(
+              el.value,
+              q,
+              workspace.suite.stateSchema ?? [],
             );
-            return;
-          }
-          Object.assign(question, {
-            [el.dataset.question!]:
-              el.dataset.question === "threshold" ? Number(el.value) : el.value,
-          });
-          markDirty();
-        }),
-    );
+        }
+        const question = workspace.suite.questions!.find(
+          (item) => item.id === q?.id,
+        );
+        if (!question) {
+          notify(
+            "This primitive was removed. Open Definition to edit another primitive.",
+            true,
+          );
+          return;
+        }
+        Object.assign(question, {
+          [el.dataset.question!]:
+            el.dataset.question === "threshold" ? Number(el.value) : el.value,
+        });
+        markDirty();
+      };
+    });
   root.querySelectorAll<HTMLAnchorElement>("[data-tab]").forEach(
     (el) =>
       (el.onclick = (e) => {
         e.preventDefault();
-        void navigate(workspace.id, el.dataset.tab!, true, active);
+        void navigate(
+          workspace.id,
+          el.dataset.tab!,
+          true,
+          historySnapshot().run?.id ?? null,
+        );
       }),
   );
   const schemaDetails =
@@ -1907,12 +1960,34 @@ function render() {
         render();
       }),
   );
+  root.querySelectorAll<HTMLButtonElement>("[data-result-case]").forEach(
+    (button) =>
+      (button.onclick = () => {
+        if (!run) return;
+        primitiveResultSelection = {
+          runId: run.id,
+          questionId: resultQuestionId,
+          caseId: button.dataset.resultCase!,
+        };
+        clearTrace();
+        const scrollY = window.scrollY;
+        render();
+        requestAnimationFrame(() => {
+          window.scrollTo({ top: scrollY });
+          root
+            .querySelector<HTMLButtonElement>(
+              `[data-result-case="${CSS.escape(button.dataset.resultCase!)}"]`,
+            )
+            ?.focus({ preventScroll: true });
+        });
+      }),
+  );
   root.querySelectorAll<HTMLElement>("[data-trace]").forEach(
     (el) =>
       (el.onclick = async () => {
         const row = resultRows[Number(el.dataset.trace)];
         const runId = run!.id,
-          questionId = selectedQuestion,
+          questionId = resultQuestionId,
           id = workspace.id;
         const version = ++traceRequest;
         traceView = {
@@ -1929,15 +2004,15 @@ function render() {
           if (
             version !== traceRequest ||
             workspace.id !== id ||
-            workspace.run?.id !== runId ||
-            selectedQuestion !== questionId
+            historySnapshot().run?.id !== runId ||
+            historySnapshot().selectedQuestionId !== questionId
           )
             return;
           traceView = {
             runId,
             questionId,
             caseId: row.case.id,
-            markup: `<details open><summary>${esc(row.case.name)} · request trace</summary><p>${r.latencyMs.toFixed(0)}ms · ${money(r.cost)} estimated · ${esc(r.error ?? row.expected?.rationale)}</p><pre>${esc(JSON.stringify({ request: r.request, response: r.response, error: r.error, questionId, answer: row.answer }, null, 2))}</pre></details>`,
+            markup: `<details class="request-trace" open><summary>${esc(row.case.name)} · request trace</summary><p class="trace-meta">${r.latencyMs.toFixed(0)}ms · ${money(r.cost)} estimated</p>${r.error ? `<p class="error trace-error"><strong>Request error:</strong> ${esc(r.error)}</p>` : ""}${rationaleForDisplay(row.expected?.rationale) ? `<div class="trace-rationale"><h4>Why this is the expected answer</h4><p>${esc(rationaleForDisplay(row.expected?.rationale))}</p></div>` : ""}<pre>${esc(JSON.stringify({ request: r.request, response: r.response, error: r.error, questionId, answer: row.answer }, null, 2))}</pre></details>`,
           };
           const trace = document.querySelector<HTMLElement>("#trace");
           if (trace) trace.innerHTML = traceView.markup;
@@ -2039,7 +2114,7 @@ function render() {
                 e.preventDefault();
                 e.stopImmediatePropagation();
                 notify(
-                  "This question changed. Refresh its controls before editing.",
+                  "This primitive changed. Refresh its controls before editing.",
                   true,
                 );
                 disclosures.defer();
@@ -2057,9 +2132,14 @@ function render() {
 }
 async function refresh() {
   let list: { evaluations: EvaluationSummary[]; configured: boolean };
-  const accepted = await workspace.refresh(async () => {
-    list = await api("/api/evaluations");
-  });
+  const [accepted] = await Promise.all([
+    workspace.refresh(async () => {
+      list = await api("/api/evaluations");
+    }),
+    tab === "results"
+      ? runHistory.send({ type: "refresh" })
+      : Promise.resolve(null),
+  ]);
   if (!accepted) return false;
   evaluations = list!.evaluations;
   configured = list!.configured;
@@ -2108,11 +2188,12 @@ window.addEventListener("popstate", () => {
     current.questionId,
   );
 });
+window.addEventListener("resize", refitQuestionInputs);
 setInterval(async () => {
   if (
     !evaluations.some((e) => e.latestRun?.status === "running") &&
-    workspace.run?.status !== "running" &&
-    !workspace.runs.some((run) => run.status === "running") &&
+    historySnapshot().run?.status !== "running" &&
+    !historySnapshot().runs.some((run) => run.status === "running") &&
     !disclosures.pending
   )
     return;

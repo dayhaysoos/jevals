@@ -1,8 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compareRuns, previousComparableRun } from "../src/run-comparison.js";
+import {
+  fingerprintDefinitionChanges,
+  questionDefinitionChanges,
+} from "../src/question-definition.js";
 import { definitionFingerprint } from "../src/run-definition.js";
-import { historyQuestionRows } from "../src/run-history-chart.js";
+import {
+  historyQuestionRows,
+  prepareRunHistory,
+} from "../src/run-history-presentation.js";
 import { runHistoryChanges } from "../src/run-history.js";
 import type { Answer, RunSummary, RunView, Suite } from "../src/types.js";
 
@@ -383,7 +390,7 @@ test("chart and textual history share dataset and definition change labels", () 
   after.definition.membership = "new";
   assert.deepEqual(runHistoryChanges(before, after), {
     datasetChanged: true,
-    labels: ["Case set changed", "Model changed", "Question set changed"],
+    labels: ["Case set changed", "Model changed", "Primitive set changed"],
   });
 });
 
@@ -429,5 +436,154 @@ test("same-named questions keep separate chart lanes", () => {
       ["first:noul", 0.75],
       ["second:noul", 0.5],
     ],
+  );
+});
+
+test("prepared Run-history facts keep charts and the exact-values table aligned", () => {
+  const older = summary("older", 1, "same");
+  older.questions = [{ id: "quality", name: "Quality", type: "noul" }];
+  older.questionMetrics.quality = {
+    ...older.metrics,
+    type: "noul",
+    accuracy: 0.5,
+    brier: 0.25,
+  };
+  older.metrics.inputTokens = 10;
+  older.metrics.outputTokens = 2;
+
+  const newer = structuredClone(older);
+  newer.id = "newer";
+  newer.sequence = 2;
+  newer.createdAt = "2026-09-19T00:00:02.000Z";
+  newer.model = "jev-next";
+  newer.questionMetrics.quality.accuracy = 0.9;
+  newer.questionMetrics.quality.brier = 0.1;
+  newer.metrics.inputTokens = 20;
+  newer.metrics.outputTokens = 4;
+
+  const presentation = prepareRunHistory([newer, older], {
+    selectedQuestionId: "quality",
+    showBest: true,
+  });
+
+  assert.deepEqual(
+    presentation.runs.map((run) => run.id),
+    ["older", "newer"],
+  );
+  assert.deepEqual(
+    presentation.selected.rows.map((row) => [row.runId, row.value, row.best]),
+    [
+      ["older", 0.5, false],
+      ["newer", 0.9, true],
+    ],
+  );
+  assert.deepEqual(presentation.markers, [
+    { index: 2, dataset: false, label: "Model changed" },
+  ]);
+  assert.deepEqual(presentation.tableRows[1].changes, ["Model changed"]);
+  assert.deepEqual(presentation.tableRows[1].bestQuestions, ["Quality"]);
+  assert.equal(presentation.tableRows[1].questionValues["quality:noul"], 0.9);
+  assert.equal(presentation.tableRows[1].resources.totalTokens, 24);
+});
+
+test("compact and detailed Question-definition adapters share change semantics", () => {
+  const original: Suite = {
+    name: "Definitions",
+    model: "jev",
+    questions: [
+      {
+        id: "binary",
+        name: "Binary",
+        type: "noul",
+        instructions: "Judge it",
+        yes: "Matches",
+        no: "Does not match",
+        threshold: 0.5,
+      },
+      {
+        id: "choice",
+        name: "Choice",
+        type: "choice",
+        instructions: "Choose one",
+        criteria: { a: "First", b: "Second" },
+      },
+      {
+        id: "score",
+        name: "Score",
+        type: "score",
+        instructions: "Rate it",
+        criteria: ["Low", "High"],
+      },
+    ],
+    cases: [],
+  };
+  const changed = structuredClone(original);
+  changed.questions.push({
+    id: "added",
+    name: "Added",
+    type: "noul",
+    instructions: "New",
+    yes: "Yes",
+    no: "No",
+    threshold: 0.5,
+  });
+  const binary = changed.questions.find((question) => question.id === "binary");
+  if (binary?.type !== "noul") assert.fail("Expected Noul fixture");
+  binary.name = "Renamed binary";
+  binary.instructions = "Judge carefully";
+  binary.yes = "Definitely";
+  binary.threshold = 0.7;
+  const choice = changed.questions.find((question) => question.id === "choice");
+  if (choice?.type !== "choice") assert.fail("Expected Choice fixture");
+  choice.criteria = { a: "Primary", c: "Second" };
+  const scoreQuestion = changed.questions.find(
+    (question) => question.id === "score",
+  );
+  if (scoreQuestion?.type !== "score") assert.fail("Expected Score fixture");
+  scoreQuestion.criteria = ["Low", "Medium", "High"];
+
+  const detailed = questionDefinitionChanges(original, changed);
+  const compact = fingerprintDefinitionChanges(
+    definitionFingerprint(original),
+    definitionFingerprint(changed),
+    changed.questions,
+  );
+  assert.deepEqual(
+    compact.map(({ kind, label, questionId }) => ({ kind, label, questionId })),
+    detailed.map(({ kind, label, questionId }) => ({
+      kind,
+      label,
+      questionId,
+    })),
+  );
+});
+
+test("renaming and changing a primitive reports both definition changes", () => {
+  const before = structuredClone(suite);
+  const after = structuredClone(suite);
+  after.questions[0] = {
+    id: "refund",
+    name: "Refund likelihood",
+    type: "score",
+    instructions: "Score it",
+    criteria: ["No", "Yes"],
+  };
+  const detailed = questionDefinitionChanges(before, after);
+  const compact = fingerprintDefinitionChanges(
+    definitionFingerprint(before),
+    definitionFingerprint(after),
+    after.questions,
+  );
+  const expected = [
+    { kind: "name", label: "Refund likelihood: name changed" },
+    { kind: "type", label: "Refund likelihood: primitive changed" },
+  ];
+  assert.deepEqual(
+    detailed.map(({ kind, label }) => ({ kind, label })),
+    expected,
+  );
+  assert.deepEqual(
+    compact.map(({ kind, label }) => ({ kind, label })),
+    expected,
   );
 });

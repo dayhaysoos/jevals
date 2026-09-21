@@ -25,7 +25,9 @@ export function rankRuns<
       (c) =>
         c.run.datasetKey === datasetKey &&
         c.outcome === "complete" &&
-        fields(c.metrics.type).every(([field]) => c.metrics[field] !== null),
+        fields(c.metrics.type).every(
+          ([field]) => c.metrics[field] !== null,
+        ),
     )
     .sort((a, b) => {
       for (const [field, direction] of fields(a.metrics.type)) {

@@ -1,22 +1,9 @@
 import * as Plot from "@observablehq/plot";
-import { rankRuns } from "./run-ranking.js";
-import { orderedRunSummaries, runHistoryChanges } from "./run-history.js";
+import type { RunHistoryPresentation } from "./run-history-presentation.js";
 import type { RunSummary } from "./types.js";
 
 export type ResourceMetric =
   "cost" | "inputTokens" | "outputTokens" | "totalTokens" | "latencyMs";
-
-interface HistoryDatum {
-  run: RunSummary;
-  runId: string;
-  index: number;
-  lane: string;
-  value: number;
-  segment: string;
-  best: boolean;
-  partial: boolean;
-  label: string;
-}
 
 interface ResourceDatum {
   run: RunSummary;
@@ -25,122 +12,6 @@ interface ResourceDatum {
   value: number;
   segment: string;
   label: string;
-}
-
-function segments(runs: RunSummary[]) {
-  const result = new Map<string, string>();
-  let segment = 0;
-  let dataset: string | undefined;
-  for (const run of runs) {
-    if (dataset !== run.datasetKey) {
-      segment++;
-      dataset = run.datasetKey;
-    }
-    result.set(run.id, `${run.datasetKey}:${segment}`);
-  }
-  return result;
-}
-
-export function historyQuestionRows(runs: RunSummary[], questionId?: string) {
-  const segment = segments(runs);
-  const questions = new Map<
-    string,
-    { key: string; id: string; name: string; type: string }
-  >();
-  for (const run of runs)
-    for (const question of run.questions) {
-      const key = `${question.id}:${question.type}`;
-      questions.set(key, { ...question, key });
-    }
-  const lanes = [...questions.values()]
-    .filter((question) => !questionId || question.id === questionId)
-    .map((question) => ({
-      ...question,
-      laneKey: question.key,
-      laneLabel: `${question.name} · ${question.type} · ${question.type === "score" ? "pass rate" : "accuracy"}`,
-    }));
-  const best = new Set<string>();
-  for (const question of lanes) {
-    const datasets = new Set(runs.map((run) => run.datasetKey));
-    for (const datasetKey of datasets) {
-      const winner = rankRuns(
-        runs
-          .filter(
-            (run) =>
-              run.questionMetrics[question.id] &&
-              run.questions.some(
-                (candidate) =>
-                  candidate.id === question.id &&
-                  candidate.type === question.type,
-              ),
-          )
-          .map((run) => ({
-            run,
-            outcome: run.outcome,
-            metrics: run.questionMetrics[question.id],
-          })),
-        datasetKey,
-      );
-      if (winner) best.add(`${question.key}:${winner.id}`);
-    }
-  }
-  const rows: HistoryDatum[] = [];
-  for (const question of lanes) {
-    let epoch = 0;
-    let previousMatchingIndex = -2;
-    runs.forEach((run, index) => {
-      const matchesType = run.questions.some(
-        (candidate) =>
-          candidate.id === question.id && candidate.type === question.type,
-      );
-      if (!matchesType) return;
-      const value = run.questionMetrics[question.id]?.accuracy;
-      if (value === null || value === undefined) return;
-      if (previousMatchingIndex !== index - 1) epoch++;
-      previousMatchingIndex = index;
-      rows.push({
-        run,
-        runId: run.id,
-        index: index + 1,
-        lane: question.laneKey,
-        value,
-        segment: `${question.key}:${segment.get(run.id)}:${epoch}`,
-        best: best.has(`${question.key}:${run.id}`),
-        partial: run.outcome !== "complete",
-        label: `${question.name}: ${Math.round(value * 100)}% · run ${index + 1} · ${new Date(run.createdAt).toLocaleString()} · ${run.outcome}`,
-      });
-    });
-  }
-  return {
-    rows,
-    lanes: lanes.map((question) => ({
-      key: question.laneKey,
-      label: question.laneLabel,
-    })),
-  };
-}
-
-function changeMarkers(runs: RunSummary[]) {
-  return runs.flatMap((run, index) => {
-    if (index === 0) return [];
-    const previous = runs[index - 1];
-    const change = runHistoryChanges(previous, run);
-    return change.labels.length
-      ? [
-          {
-            index: index + 1,
-            dataset: change.datasetChanged,
-            label: change.labels.join(" · "),
-          },
-        ]
-      : [];
-  });
-}
-
-function resourceValue(run: RunSummary, metric: ResourceMetric) {
-  if (metric === "totalTokens")
-    return run.metrics.inputTokens + run.metrics.outputTokens;
-  return run.metrics[metric];
 }
 
 function resourceLabel(metric: ResourceMetric) {
@@ -188,11 +59,9 @@ export interface RunHistoryChartOptions {
   quality?: HTMLElement;
   status: HTMLElement;
   resources: HTMLElement;
-  runs: RunSummary[];
+  presentation: RunHistoryPresentation;
   selectedId?: string;
   evaluationId: string;
-  questionId?: string;
-  showBest: boolean;
   resourceMetric: ResourceMetric;
   onSelect: (
     runId: string,
@@ -203,13 +72,17 @@ export interface RunHistoryChartOptions {
 
 /** Owns Plot rendering and resize behavior; application selection stays outside. */
 export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
-  const runs = orderedRunSummaries(options.runs);
+  const { runs, overview, selected, markers, segments, statusRows, showBest } =
+    options.presentation;
   const byId = new Map(runs.map((run) => [run.id, run]));
-  const selectedQuestion = historyQuestionRows(runs, options.questionId);
-  const overviewQuestions = historyQuestionRows(runs);
-  const markers = changeMarkers(runs);
-  const segment = segments(runs);
   const render = () => {
+    const activeLink = (
+      document.activeElement as Element | null
+    )?.closest<SVGAElement>("a[data-history-run]");
+    const activeContainer = activeLink?.closest<HTMLElement>(
+      "#question-overview-chart, #quality-history-chart, #status-history-chart, #resource-history-chart",
+    );
+    const activeLabel = activeLink?.getAttribute("aria-label");
     const width = Math.max(
       620,
       options.overview?.clientWidth ||
@@ -221,7 +94,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       `/evaluations/${encodeURIComponent(options.evaluationId)}/results?run=${encodeURIComponent(runId)}`;
     const qualityPlot = (
       container: HTMLElement | undefined,
-      data: ReturnType<typeof historyQuestionRows>,
+      data: RunHistoryPresentation["overview"],
     ) => {
       if (!container) return;
       const complete = data.rows.filter((row) => !row.partial);
@@ -287,7 +160,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
             title: "label",
           }),
           Plot.dot(
-            data.rows.filter((row) => options.showBest && row.best),
+            data.rows.filter((row) => showBest && row.best),
             {
               x: "index",
               y: "value",
@@ -333,16 +206,9 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
       });
       container.replaceChildren(plot);
     };
-    qualityPlot(options.overview, overviewQuestions);
-    qualityPlot(options.quality, selectedQuestion);
+    qualityPlot(options.overview, overview);
+    qualityPlot(options.quality, selected);
 
-    const statusRows = runs.map((run, index) => ({
-      run,
-      runId: run.id,
-      index: index + 1,
-      value: 0,
-      label: `Run ${index + 1} · ${run.outcome} · ${new Date(run.createdAt).toLocaleString()}`,
-    }));
     const status = Plot.plot({
       width,
       height: 54,
@@ -382,21 +248,22 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
     });
     options.status.replaceChildren(status);
 
-    const resourceRows: ResourceDatum[] = runs.flatMap((run, index) => {
-      const value = resourceValue(run, options.resourceMetric);
-      return value === null
-        ? []
-        : [
-            {
-              run,
-              runId: run.id,
-              index: index + 1,
-              value,
-              segment: segment.get(run.id)!,
-              label: `${resourceLabel(options.resourceMetric)}: ${formatResource(options.resourceMetric, value)} · run ${index + 1} · ${new Date(run.createdAt).toLocaleString()}`,
-            },
-          ];
-    });
+    const resourceRows: ResourceDatum[] =
+      options.presentation.tableRows.flatMap(({ run, index, resources }) => {
+        const value = resources[options.resourceMetric];
+        return value === null
+          ? []
+          : [
+              {
+                run,
+                runId: run.id,
+                index,
+                value,
+                segment: segments[run.id],
+                label: `${resourceLabel(options.resourceMetric)}: ${formatResource(options.resourceMetric, value)} · run ${index} · ${new Date(run.createdAt).toLocaleString()}`,
+              },
+            ];
+      });
     const resource = Plot.plot({
       width,
       height: 190,
@@ -447,6 +314,12 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
     if (options.quality) decorateLinks(options.quality, byId);
     decorateLinks(options.status, byId);
     decorateLinks(options.resources, byId);
+    if (activeContainer && activeLabel)
+      activeContainer
+        .querySelector<SVGAElement>(
+          `a[aria-label="${CSS.escape(activeLabel)}"]`,
+        )
+        ?.focus({ preventScroll: true });
   };
   const click = (event: Event) => {
     const link = (event.target as Element).closest<SVGAElement>("a");

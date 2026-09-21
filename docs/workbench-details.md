@@ -87,13 +87,13 @@ npm run preview
 
 `dev` uses Vite middleware. `preview` serves the built browser bundle with the same local API. Both bind to localhost. The packaged CLI serves built assets; hosted deployment is outside scope. Hosted sharing and authentication remain future work. Existing `accuracy(results)` remains exported from `index.js` for package compatibility; no npm release was published.
 
-## Typed question collections
+## Typed primitive collections
 
-New jeval on home and Create jeval in the persistent sidebar open the same accessible name-only creation modal. In Definition, use Add question to add Noul, Choice, or Score questions. Every question has a stable ID, name, instructions, criteria, and its own threshold. The evaluation shares one model and state schema. Cases hold a shared state plus an `expectations` map keyed by question ID, containing `{ value, rationale }`. Adding a question does not invent expected labels; every case must have an answer for every question before running.
+New jeval on home and Create jeval in the persistent sidebar open the same accessible name-only creation modal. In Definition, use Add primitive to add Noul, Choice, or Score primitives. Every primitive has a stable ID, name, instructions, criteria, and its own threshold. The evaluation shares one model and state schema. Cases hold a shared state plus an `expectations` map keyed by primitive ID, containing `{ value, rationale }`. Adding a primitive does not invent expected labels; every case must have an answer for every primitive before running.
 
-All questions are sent in one request per case. Results and best-run rankings are scoped to a selected question. Tokens, latency and cost are recorded once per request. JSON reports include `questionMetrics` for each ID. Comparison requires the same question IDs/types, states and expected values; prompt versions can be compared without combining distinct judgments into one accuracy.
+All primitives are sent in one request per case. Results and best-run rankings are scoped to a selected primitive. Tokens, latency and cost are recorded once per request. TypeSafe serializes primitives under `questions`, and JSON reports include `questionMetrics` for each ID. Comparison requires the same primitive IDs/types, states and expected values; prompt versions can be compared without combining distinct judgments into one accuracy.
 
-Saved definitions migrate to one question with ID `judgment`; labels and rationales move into the expectations map. Historical run JSON is not rewritten. Top-level `instructions`, `yes`, `no`, `threshold` and case `expected`/`rationale` remain first-question compatibility projections for earlier consumers; new integrations should edit questions and expectations. Legacy creation requests still work. Noul, Choice, and Score authoring and execution are supported.
+Saved definitions migrate to one primitive with ID `judgment`; labels and rationales move into the expectations map. Historical run JSON is not rewritten. Top-level `instructions`, `yes`, `no`, `threshold` and case `expected`/`rationale` remain first-Noul compatibility projections for earlier consumers; new integrations should edit `questions` and expectations. Legacy creation requests still work. Noul, Choice, and Score authoring and execution are supported.
 
 ## Archive and restore
 
@@ -105,11 +105,11 @@ Jevals have an optional description editable in Definition and through WebMCP cr
 
 Run loading state and duplicate-run protection are scoped by evaluation ID. Different jevals execute concurrently; overlapping starts of the same jeval return a conflict. Request usage and histories remain isolated. Native browser tests hold two simulated responses open and verify both evaluations reach the provider before either finishes.
 
-## Typed questions
+## Typed primitives
 
-Noul, Choice, and Score can be mixed within one Jeval. Add questions in Definition and label each question in Cases; all questions share one provider request per case. Choice uses 2–255 distinct option labels and text descriptions before running. Its expected answer must match an option exactly. Renaming or removing an option in the UI clears affected expectations for review. Score uses ordered rubric levels.
+Noul, Choice, and Score can be mixed within one Jeval. Add primitives in Definition and label each primitive in Cases; all primitives share one provider request per case. Choice uses 2–255 distinct option labels and text descriptions before running. Its expected answer must match an option exactly. Renaming or removing an option in the UI clears affected expectations for review. Score uses ordered rubric levels.
 
-Choice results show the selected option, separate confidence, and the full probability distribution. Accuracy compares selected options with reviewed labels. Multiclass Brier sums squared probability errors across options (range 0–2); confusion counts show expected versus selected options. Noul retains binary Brier and threshold-based error counts. Missing or malformed answers fail independently and preserve usable siblings and raw traces. A trace shows both the request error and selected answer error. Resources cover the whole request once. Best is per question and requires a fully successful run on the identical case/answer-key/question/option-label dataset.
+Choice results show the selected option, separate confidence, and the full probability distribution. Accuracy compares selected options with reviewed labels. Multiclass Brier sums squared probability errors across options (range 0–2); confusion counts show expected versus selected options. Noul retains binary Brier and threshold-based error counts. Missing or malformed answers fail independently and preserve usable siblings and raw traces. A trace shows both the request error and selected answer error. Resources cover the whole request once. Best is per primitive and requires a fully successful run on the identical case/answer-key/primitive/option-label dataset.
 
 Canonical TypeScript definitions in `src/types.ts` require keyed questions, expectations and answers without first-Noul projections. `src/snapshots.ts` decodes historical input and encodes compatibility records at persistence/HTTP seams. Existing run JSON is preserved, including exports. `src/questions.ts` owns typed judgment semantics; `src/question-presentation.ts` owns typed field and display rules. Validation, persistence, SDK integration and native WebMCP acceptance use isolated simulated-provider fixtures; they do not prove model accuracy.
 

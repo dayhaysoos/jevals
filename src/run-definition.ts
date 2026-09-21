@@ -27,11 +27,11 @@ export function definitionFingerprint(suite: Suite): RunDefinitionFingerprint {
           name: digest(question.name),
           instructions: digest(question.instructions),
           criteria: digest(criteria(question)),
-          options:
-            question.type === "choice"
-              ? Object.fromEntries(
-                  Object.entries(question.criteria)
-                    .sort(([a], [b]) => a.localeCompare(b))
+            options:
+              question.type === "choice"
+                ? Object.fromEntries(
+                    Object.entries(question.criteria)
+                      .sort(([a], [b]) => a.localeCompare(b))
                     .map(([label, description]) => [
                       label,
                       digest(description),

@@ -219,13 +219,13 @@ export function validateSuite(value: unknown, forRun = false): Suite {
     s.questions.length > 30 ||
     (forRun && !s.questions.length)
   )
-    throw Error("Add 1–30 typed questions before running.");
+    throw Error("Add 1–30 typed primitives before running.");
   const questionIds = new Set<string>();
   for (const q of s.questions) {
     if (!q || !["noul", "choice", "score"].includes(q.type))
-      throw Error("Use Noul, Choice, or Score questions.");
+      throw Error("Use Noul, Choice, or Score primitives.");
     if (!safeId(q.id) || questionIds.has(q.id))
-      throw Error("Questions need unique, safe stable IDs.");
+      throw Error("Primitives need unique, safe stable IDs.");
     if (
       typeof q.name !== "string" ||
       !q.name.trim() ||
@@ -233,7 +233,7 @@ export function validateSuite(value: unknown, forRun = false): Suite {
       (forRun && !q.instructions.trim())
     )
       throw Error(
-        "Each question needs a name and instructions before running.",
+        "Each primitive needs a name and instructions before running.",
       );
     if (q.type === "noul") {
       if (
@@ -242,7 +242,7 @@ export function validateSuite(value: unknown, forRun = false): Suite {
         !validProbability(q.threshold)
       )
         throw Error(
-          "Each Noul question needs criteria and a threshold from 0–1.",
+          "Each Noul primitive needs criteria and a threshold from 0–1.",
         );
     } else if (q.type === "score") {
       if (
@@ -309,7 +309,7 @@ export function validateSuite(value: unknown, forRun = false): Suite {
       typeof c.expectations !== "object" ||
       Array.isArray(c.expectations)
     )
-      throw Error("Case expectations must be keyed by question ID.");
+      throw Error("Case expectations must be keyed by primitive ID.");
     for (const [id, expected] of Object.entries(c.expectations)) {
       const q = s.questions.find((q) => q.id === id);
       if (
@@ -332,12 +332,12 @@ export function validateSuite(value: unknown, forRun = false): Suite {
               !Object.hasOwn(q.criteria, expected.value))
       )
         throw Error(
-          "Expected answers must match their question: a boolean for Noul, exact option label for Choice, or in-range number and nonnegative tolerance for Score, with a rationale.",
+          "Expected answers must match their primitive: a boolean for Noul, exact option label for Choice, or in-range number and nonnegative tolerance for Score, with a rationale.",
         );
     }
     if (forRun && s.questions.some((q) => !Object.hasOwn(c.expectations, q.id)))
       throw Error(
-        `Case ${c.name} needs an expected answer for every question.`,
+        `Case ${c.name} needs an expected answer for every primitive.`,
       );
     ids.add(c.id);
   }
@@ -400,7 +400,7 @@ export const questionSchema = {
 export const expectationsSchema = {
   type: "object",
   description:
-    "Expected answers keyed by stable question ID: boolean for Noul; exact option label for Choice; numeric score and optional tolerance (default 0.5 levels) for Score. Independently reviewed. Missing expectations are allowed in drafts but block running.",
+    "Expected answers keyed by stable primitive ID: boolean for Noul; exact option label for Choice; numeric score and optional tolerance (default 0.5 levels) for Score. Independently reviewed. Missing expectations are allowed in drafts but block running.",
   additionalProperties: {
     type: "object",
     properties: {

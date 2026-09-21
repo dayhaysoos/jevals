@@ -1,7 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { metrics } from "../src/questions.js";
-import type { RunSummary, RunView } from "../src/types.js";
 import { seed } from "../src/seed.js";
 import {
   EvaluationWorkspace,
@@ -39,9 +37,6 @@ function fixture() {
   let writeError: Error | undefined;
   let writes = 0;
   const persistence: WorkspacePersistence = {
-    async history() {
-      return { runs: [], nextCursor: null };
-    },
     async read(id) {
       const snapshot = structuredClone(documents.get(id)!);
       const pending = readGate;
@@ -114,7 +109,7 @@ test("navigation preserves edits made during reads and ignores older navigation 
   w.suite.name = "Edited during navigation";
   w.markDirty();
   read.release();
-  assert.equal(await openingB, true);
+  assert.equal(((await openingB) as EvaluationDocument).id, "b");
   assert.equal(w.id, "b");
   await w.navigate("a");
   assert.equal(w.suite.name, "Edited during navigation");
@@ -272,129 +267,4 @@ test("stale agent revisions fail and later clean writes still work", async () =>
   assert.equal(w.revision, 3);
   assert.equal(w.suite.name, "Fresh agent edit");
   assert.equal(w.dirty, false);
-});
-
-function summary(id: string, evaluationId = "a"): RunSummary {
-  const run: RunView = {
-    id,
-    evaluationId,
-    createdAt: "",
-    datasetKey: "same",
-    status: "failed",
-    suite: structuredClone(seed),
-    results: [],
-  };
-  const m = metrics(run);
-  return {
-    id,
-    evaluationId,
-    createdAt: "",
-    datasetKey: "same",
-    status: "failed",
-    outcome: "failed",
-    sequence: Number(id.match(/\d+/)?.[0] ?? 0),
-    definition: { membership: "same", questions: {} },
-    name: id,
-    model: seed.model,
-    questions: seed.questions.map(({ id, name, type }) => ({ id, name, type })),
-    metrics: m,
-    questionMetrics: { judgment: m },
-  };
-}
-test("paged history deduplicates refreshes, preserves cursor and resets across navigation", async () => {
-  const f = fixture(),
-    w = f.workspace;
-  f.documents.get("a")!.runs = [summary("a-3"), summary("a-2")];
-  f.documents.get("a")!.runCursor = 2;
-  f.persistence.history = async () => ({
-    runs: [summary("a-1")],
-    nextCursor: null,
-  });
-  await w.navigate("a");
-  assert.equal(w.runCursor, 2);
-  assert.equal(await w.loadMoreRuns(), true);
-  assert.equal(w.runCursor, null);
-  await w.refresh();
-  assert.deepEqual(
-    w.runs.map((r) => r.id),
-    ["a-3", "a-2", "a-1"],
-  );
-  f.documents.get("a")!.runs = [summary("a-4"), summary("a-3")];
-  f.documents.get("a")!.runCursor = 3;
-  await w.refresh();
-  assert.deepEqual(
-    w.runs.map((r) => r.id),
-    ["a-4", "a-3", "a-2", "a-1"],
-  );
-  assert.equal(w.runCursor, null);
-  await w.navigate("b");
-  assert.deepEqual(w.runs, []);
-  assert.equal(w.runCursor, null);
-});
-test("late history pages and selected runs cannot restore an earlier route", async () => {
-  const f = fixture(),
-    w = f.workspace;
-  f.documents.get("a")!.runs = [summary("a-2")];
-  f.documents.get("a")!.runCursor = 2;
-  await w.navigate("a");
-  const page = gate();
-  f.persistence.history = async () => {
-    page.enter();
-    await page.promise;
-    return { runs: [summary("a-1")], nextCursor: null };
-  };
-  const loading = w.loadMoreRuns();
-  await page.entered;
-  assert.equal(w.isLoadingHistory, true);
-  await w.navigate("b");
-  page.release();
-  assert.equal(await loading, false);
-  assert.deepEqual(w.runs, []);
-  assert.equal(w.isLoadingHistory, false);
-  await w.navigate("a");
-  const read = f.pauseRead();
-  const selecting = w.selectRun("a-1");
-  await read.entered;
-  await w.navigate("b");
-  read.release();
-  assert.equal(await selecting, false);
-  assert.equal(w.id, "b");
-  assert.equal(w.run, null);
-});
-test("run selection ignores stale refreshes and newer selection wins", async () => {
-  const f = fixture(),
-    w = f.workspace;
-  await w.navigate("a");
-  const read = f.pauseRead();
-  const refreshing = w.refresh();
-  await read.entered;
-  assert.equal(await w.selectRun("new"), true);
-  read.release();
-  assert.equal(await refreshing, false);
-  const older = f.pauseRead();
-  const first = w.selectRun("old");
-  await older.entered;
-  assert.equal(await w.selectRun("newer"), true);
-  older.release();
-  assert.equal(await first, false);
-});
-test("a nonoverlapping new history head restarts pagination to avoid hidden gaps", async () => {
-  const f = fixture(),
-    w = f.workspace;
-  f.documents.get("a")!.runs = [summary("a-2")];
-  f.documents.get("a")!.runCursor = 2;
-  f.persistence.history = async () => ({
-    runs: [summary("a-1")],
-    nextCursor: null,
-  });
-  await w.navigate("a");
-  await w.loadMoreRuns();
-  f.documents.get("a")!.runs = [summary("a-30"), summary("a-29")];
-  f.documents.get("a")!.runCursor = 29;
-  await w.refresh();
-  assert.deepEqual(
-    w.runs.map((r) => r.id),
-    ["a-30", "a-29"],
-  );
-  assert.equal(w.runCursor, 29);
 });

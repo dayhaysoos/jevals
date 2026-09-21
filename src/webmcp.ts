@@ -154,7 +154,7 @@ export function tools(hooks: Hooks): Tool[] {
   return [
     make(
       "open_authoring_dialog",
-      "Open a focused Add question or Add case form for the current evaluation. Form drafts remain private until submitted; existing upsert tools still create saved records directly.",
+      'Open a focused Add primitive or Add case form for the current evaluation. Use kind "question" for the Add primitive form because that is the TypeSafe wire value. Form drafts remain private until submitted; existing upsert tools still create saved records directly.',
       schema({ kind: { type: "string", enum: ["question", "case"] } }, [
         "kind",
       ]),
@@ -178,7 +178,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "open_evaluation_creation",
-      "Open the accessible new evaluation dialog to name a collection. Add typed questions later in Definition. Does not create an evaluation.",
+      "Open the accessible new evaluation dialog to name a collection. Add typed primitives later in Definition. Does not create an evaluation.",
       schema({}, []),
       async () => {
         await hooks.creationDialog("open");
@@ -209,20 +209,20 @@ export function tools(hooks: Hooks): Tool[] {
       schema({}),
       async () => ({
         structure:
-          "An evaluation contains shared state schema, typed questions with stable IDs, and cases with expectations keyed by question ID. The canonical definition contains questions and keyed expectations. Legacy instructions/yes/no/threshold and case expected/rationale are accepted only for compatibility with first-Noul definitions; use questions and expectations for new work. Saved historical/exported snapshots may retain compatibility projections.",
+          'An evaluation contains shared state schema, typed primitives with stable IDs, and cases with expectations keyed by primitive ID. TypeSafe serializes primitives under the "questions" field, and that wire name remains in tool schemas. Legacy instructions/yes/no/threshold and case expected/rationale are accepted only for compatibility with first-Noul definitions; use questions and expectations for new work. Saved historical/exported snapshots may retain compatibility projections.',
         questionTypes: [
           { type: "noul", enabled: true },
           { type: "choice", enabled: true },
           { type: "score", enabled: true },
         ],
         answer:
-          "Noul: probability of yes from 0 to 1. Choice: selected option, full probability distribution, and separate confidence. Score: fractional position on 2–10 ordered levels, probabilities per level and confidence; expected numeric score with optional tolerance (default 0.5 levels). Metrics use mean absolute error and within-tolerance pass rate.",
+          "Noul: probability of yes from 0 to 1. Choice: selected option, full relative probability distribution, and separate confidence. Score: fractional position on 2–10 ordered levels, probabilities per level and confidence; expected numeric score with optional tolerance (default 0.5 levels). Metrics use mean absolute error and within-tolerance pass rate.",
         workflow: [
-          "Create a named evaluation with shared state schema and zero or more atomic typed questions.",
+          "Create a named evaluation with shared state schema and zero or more atomic typed primitives.",
           "Add cases and proposed expected boolean, option or numeric labels with rationales for user review.",
           "Save definitions before running.",
           "Run sends case state to TypeSafe and incurs API cost.",
-          "Read question-scoped run results and compare only identical question IDs and case answer keys.",
+          "Read primitive-scoped run results and compare only identical primitive IDs and case answer keys.",
         ],
         definitionFields: definition,
         caseSchema,
@@ -284,7 +284,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "create_evaluation",
-      "Create and persist an evaluation collection. Questions and cases may be empty. Noul, Choice and Score questions share one state/request per case; Score uses ordered rubric levels. Review expected labels with the user before treating results as accuracy.",
+      'Create and persist an evaluation collection. Primitives and cases may be empty. Noul, Choice and Score primitives share one state/request per case; Score uses ordered rubric levels. The tool schema calls them "questions" to match TypeSafe. Review expected labels with the user before treating results as accuracy.',
       schema(
         {
           ...definition,
@@ -316,7 +316,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "update_evaluation_definition",
-      "Update named definition fields or replace state schema. Requires current revision. Preserves case state. Question replacements apply the same expected-answer invalidation as question upserts; required schema changes may make cases incomplete.",
+      "Update named definition fields or replace state schema. Requires current revision. Preserves case state. Primitive replacements apply the same expected-answer invalidation as primitive upserts; required schema changes may make cases incomplete.",
       schema(
         {
           ...id,
@@ -344,7 +344,7 @@ export function tools(hooks: Hooks): Tool[] {
               const first = suite.questions?.[0];
               if (!first || first.type !== "noul")
                 throw Error(
-                  "Legacy fields require a first Noul question; use upsert_evaluation_question.",
+                  "Legacy fields require a first Noul primitive; use upsert_evaluation_question.",
                 );
               Object.assign(first, { [key]: value });
             } else if (key === "questions")
@@ -356,7 +356,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "upsert_evaluation_question",
-      "Add or replace a typed question by stable ID. Noul, Choice and Score are enabled; Score uses ordered rubric levels. Adding a question leaves case expectations unset. Changing primitive, or adding/removing/reordering Score levels, clears affected expectations; removing Choice labels clears their expectations. Wording edits preserve expectations. Review missing expected answers before running. Requires current revision.",
+      "Add or replace a typed primitive by stable ID. Noul, Choice and Score are enabled. Score uses ordered rubric levels. Adding or structurally changing a primitive clears affected expectations. Review missing expected answers before running. Requires current revision.",
       schema(
         {
           ...id,
@@ -373,7 +373,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "remove_evaluation_question",
-      "Remove a question and its current case expectations. Historical runs remain intact. Requires current revision.",
+      'Remove a primitive and its current case expectations. The tool retains "question" naming to match TypeSafe. Historical runs remain intact. Requires current revision.',
       schema(
         { ...id, revision: { type: "integer", minimum: 1 }, questionId: str },
         ["evaluationId", "revision", "questionId"],
@@ -386,7 +386,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "upsert_evaluation_case",
-      "Add or replace a case by stable ID. Include its shared state and expectations keyed by question ID, with independently reviewed boolean (Noul) or exact option (Choice) labels, or numeric Score values with optional tolerance and rationales. Legacy expected/rationale fields apply only to the first question. Requires current evaluation revision.",
+      "Add or replace a case by stable ID. Include shared state and independently reviewed expectations keyed by primitive ID. Expected data is never sent to the provider. Requires current evaluation revision.",
       schema(
         { ...id, revision: { type: "integer", minimum: 1 }, case: caseSchema },
         ["evaluationId", "revision", "case"],
@@ -420,7 +420,7 @@ export function tools(hooks: Hooks): Tool[] {
     ),
     make(
       "run_evaluation",
-      "Run all questions in the SAVED evaluation together, once per case, against TypeSafe. Sends all case states externally and incurs API cost. Returns a run ID immediately; accepted server runs continue even if this tool is cancelled. Use get_run to poll completion.",
+      "Run all primitives in the SAVED evaluation together, once per case, against TypeSafe. Sends all case states externally and incurs API cost. Returns a run ID immediately; accepted server runs continue even if this tool is cancelled. Use get_run to poll completion.",
       schema(id, ["evaluationId"]),
       async (i, s) => {
         path(i);

@@ -1,4 +1,4 @@
-import type { Question, ExpectedAnswer } from "./types.js";
+import type { Question, ExpectedAnswer, StateField } from "./types.js";
 import type { metrics, questionResults } from "./questions.js";
 export const esc = (value: unknown) =>
   String(value ?? "").replace(
@@ -14,10 +14,57 @@ export function sdkLabel(label: string, path: string): string {
   return `<span class="field-heading"><span>${label}</span><code class="sdk-field" aria-hidden="true">${esc(path)}</code></span>`;
 }
 
+export function primitiveInstructionHelp(type: Question["type"]): string {
+  return type === "noul"
+    ? "Ask a yes/no question or state something Jev should judge."
+    : type === "choice"
+      ? "Tell Jev what it should classify or choose."
+      : "Tell Jev what it should rate against the ordered levels.";
+}
+
+function instructionReferences(instructions: string): string[] {
+  return [
+    ...new Set(
+      [...instructions.matchAll(/`([^`\n]+)`/g)].map((match) => match[1]),
+    ),
+  ];
+}
+
+export function questionReferencesMarkup(
+  instructions: string,
+  q: Question,
+  stateFields: StateField[],
+): string {
+  const references = instructionReferences(instructions);
+  if (!references.length)
+    return '<span class="question-references" data-question-references hidden></span>';
+  const fields = new Map(stateFields.map((field) => [field.key, field]));
+  const optionLabels = new Set(
+    q.type === "choice" ? Object.keys(q.criteria) : [],
+  );
+  return `<span class="question-references" data-question-references aria-live="polite"><span class="question-references-label">Referenced names</span><span class="question-reference-list" role="list">${references
+    .map((reference) => {
+      const field = fields.get(reference);
+      const kind = field
+        ? "state"
+        : optionLabels.has(reference)
+          ? "option"
+          : "unknown";
+      const detail =
+        field?.label ??
+        (kind === "option" ? "Choice option" : "Not found in state or options");
+      return `<span class="question-reference ${kind}" data-reference-kind="${kind}" role="listitem"><code>${esc(reference)}</code><small>${esc(detail)}</small></span>`;
+    })
+    .join("")}</span></span>`;
+}
+
 /** Typed fields and display rules; DOM focus and navigation stay in the browser adapter. */
-export function questionEditor(q: Question | undefined): string {
+export function questionEditor(
+  q: Question | undefined,
+  stateFields: StateField[] = [],
+): string {
   if (!q)
-    return '<p class="hint">No questions yet. Add a question to define what this evaluation checks.</p>';
+    return '<p class="hint">No primitives yet. Add a primitive to define what this evaluation checks.</p>';
   const fields =
     q.type === "noul"
       ? `<div class="pair"><label>${sdkLabel("Yes means", "criteria.true")}<textarea data-question="yes" rows="3">${esc(q.yes)}</textarea></label><label>${sdkLabel("No means", "criteria.false")}<textarea data-question="no" rows="3">${esc(q.no)}</textarea></label></div><label>Yes threshold<input data-question="threshold" type="number" min="0" max="1" step="0.05" value="${q.threshold}"></label>`
@@ -31,7 +78,7 @@ export function questionEditor(q: Question | undefined): string {
                 `<div class="choice-option"><label>${sdkLabel(`Option ${i + 1} label`, "criteria key")}<input data-choice-label="${esc(label)}" value="${esc(label)}" maxlength="200"></label><label>${sdkLabel(`Option ${i + 1} description`, `criteria[${JSON.stringify(label)}]`)}<textarea data-choice-description="${esc(label)}" rows="2">${esc(description)}</textarea></label><button class="danger" data-remove-choice="${esc(label)}" type="button" aria-label="Remove option ${esc(label)}">Remove option</button></div>`,
             )
             .join("")}`;
-  return `<div class="question-editor"><p class="hint">${q.type === "noul" ? "Noul" : q.type === "score" ? "Score" : "Choice"} · Question ID: ${esc(q.id)}</p><label>Question name<input data-question="name" value="${esc(q.name)}"></label><label>${sdkLabel("Question", "instructions")}<textarea data-question="instructions" rows="3">${esc(q.instructions)}</textarea></label>${fields}<button id="remove-question" class="danger" type="button">Remove question</button></div>`;
+  return `<div class="question-editor"><p class="hint">${q.type === "noul" ? "Noul" : q.type === "score" ? "Score" : "Choice"} · Primitive ID: ${esc(q.id)}</p><label>Primitive name<input data-question="name" value="${esc(q.name)}"></label><label>${sdkLabel("Instructions", "instructions")}<span class="hint instruction-help">${primitiveInstructionHelp(q.type)}</span>${questionReferencesMarkup(q.instructions, q, stateFields)}<textarea class="question-input" data-question="instructions" rows="6" aria-label="Instructions">${esc(q.instructions)}</textarea></label>${fields}<button id="remove-question" class="danger" type="button">Remove primitive</button></div>`;
 }
 export function expectationLabel(
   q: Question,

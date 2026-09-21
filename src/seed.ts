@@ -22,7 +22,7 @@ export const seed: Suite = {
   questions: [
     {
       id: "judgment",
-      name: "Question 1",
+      name: "Sandwich judgment",
       type: "noul",
       threshold: 0.5,
       instructions:

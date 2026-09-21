@@ -56,7 +56,7 @@ export function decodeSuite(value: SnapshotSuite): Suite {
       ? [
           {
             id: "judgment",
-            name: "Question 1",
+            name: "Primitive 1",
             type: "noul",
             instructions: instructions!,
             yes: yes!,

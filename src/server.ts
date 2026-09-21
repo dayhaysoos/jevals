@@ -153,7 +153,7 @@ export async function startWorkbench(
       const datasetKey =
         typeof req.query.dataset === "string" ? req.query.dataset : "";
       if (!questionId || !datasetKey) {
-        res.status(400).json({ error: "Provide a question and case set." });
+        res.status(400).json({ error: "Provide a primitive and case set." });
         return;
       }
       const history = store.noulQualityHistory(id, questionId, datasetKey);
