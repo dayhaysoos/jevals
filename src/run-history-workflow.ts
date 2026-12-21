@@ -734,7 +734,6 @@ export class RunHistoryWorkflow {
     const evaluationId = this.state.evaluationId;
     if (!evaluationId || this.state.pendingRunId) return this.result("ignored");
     this.cancel("refresh");
-    this.cancel("history");
     const controller = this.controller("refresh");
     this.refreshFailures.clear();
     const generation = this.generation;
@@ -761,6 +760,9 @@ export class RunHistoryWorkflow {
     if (!this.current(generation, evaluationId) || controller.signal.aborted)
       return this.result("ignored");
 
+    // A Run selection can supersede this refresh. Keep the older pages
+    // loading until this response takes ownership of the history cursor.
+    this.cancel("history");
     let next = this.state;
     let refreshed = false;
     // A failed poll still reports failure when the visible Retry belongs

@@ -31,8 +31,14 @@ export function metricTitle(
   return label[0].toUpperCase() + label.slice(1);
 }
 
+/** Use the same precision for a Case, its history cells and aggregate error. */
+export function metricDelta(before: number, after: number) {
+  const change = after - before;
+  return Math.abs(change) < 1e-9 ? 0 : change;
+}
+
 function delta(before: number | null, after: number | null) {
-  return before === null || after === null ? null : after - before;
+  return before === null || after === null ? null : metricDelta(before, after);
 }
 
 type MetricEvidence = { values: Measures; caseIds: ReadonlySet<string> };

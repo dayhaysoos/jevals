@@ -140,6 +140,37 @@ test("complete history loads before baseline and Noul evidence", async () => {
   assert.equal(state.noulQuality.status, "ready");
 });
 
+test("selecting a Run during refresh keeps older pages and baseline loading", async () => {
+  const f = fixture();
+  const older = deferred<RunHistoryPage>();
+  const refresh = deferred<RunHistoryPage>();
+  f.adapter.historyPage = async (_, cursor) =>
+    cursor === undefined ? refresh.promise : older.promise;
+  f.views.set("old", run("old", 1));
+  f.views.set("second", run("second", 2));
+  f.views.set("latest", run("latest", 3));
+  f.qualityReads.push(quality("second"));
+  const head = [summary("latest", 3), summary("second", 2)];
+  f.workflow.open({
+    evaluationId: "evaluation",
+    runs: head,
+    cursor: 2,
+    run: run("latest", 3),
+  });
+  const polling = f.workflow.send({ type: "refresh" });
+  await f.workflow.send({ type: "select-run", runId: "second" });
+  refresh.resolve({ runs: head, nextCursor: 2 });
+  await polling;
+  older.resolve({ runs: [summary("old", 1)], nextCursor: null });
+  await settle();
+  const state = f.workflow.snapshot();
+  assert.equal(state.run?.id, "second");
+  assert.equal(state.historyStatus, "ready");
+  assert.equal(state.baseline.status, "ready");
+  assert.equal(state.baseline.run.id, "old");
+  assert.equal(state.noulQuality.status, "ready");
+});
+
 test("history failure is terminal until explicit retry", async () => {
   const f = fixture();
   let attempts = 0;

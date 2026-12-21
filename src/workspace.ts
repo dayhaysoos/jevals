@@ -439,10 +439,10 @@ export class EvaluationWorkspace {
     };
     return {
       existing,
-      apply: (value: Question | Case) => {
+      apply: (value: Question | Case, scoreLevelsChanged = false) => {
         const suite = currentSuite();
         if ("instructions" in value) {
-          upsertQuestion(suite, value);
+          upsertQuestion(suite, value, scoreLevelsChanged);
           this.current().selectedQuestionId = value.id;
         } else {
           validateDraftCase(suite, value);

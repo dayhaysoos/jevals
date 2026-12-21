@@ -1416,7 +1416,9 @@ try {
   }
   await editor.getByRole("button", { name: "Add option", exact: true }).click();
   assert.equal(await optionLabels.count(), 4);
-  await editor.getByRole("button", { name: "Remove option" }).last().click();
+  await editor
+    .getByRole("button", { name: "Remove option 4", exact: true })
+    .click();
   assert.equal(await optionLabels.count(), 3);
   await applyEdit();
   await p.getByRole("button", { name: "Add primitive", exact: true }).click();
@@ -2380,6 +2382,14 @@ try {
   await call("open_evaluation", { evaluationId: scored.id, tab: "definition" });
   await openQuestion("severity");
   assert.equal(await optionDescriptions.count(), 3);
+  await optionDescriptions.nth(1).fill("Degraded with a workaround");
+  await applyEdit();
+  assert.match(
+    await p.locator("#edit-case-bug small").textContent(),
+    /3 expected answers/,
+    "wording alone preserves the reviewed score",
+  );
+  await openQuestion("severity");
   await editor
     .getByRole("group", { name: "Level 2" })
     .getByRole("button", { name: "Move up" })
@@ -2388,6 +2398,9 @@ try {
     await optionDescriptions.nth(1).inputValue(),
     "Blocking, no workaround",
   );
+  await optionDescriptions.nth(1).fill("Blocked without a workaround");
+  await editor.locator('[name="type"]').selectOption("choice");
+  await editor.locator('[name="type"]').selectOption("score");
   await applyEdit();
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(() =>
@@ -2397,8 +2410,12 @@ try {
   assert.equal(
     "severity" in reordered.suite.cases[0].expectations,
     false,
-    "reordering clears numeric answer keys",
+    "reordering clears numeric answer keys even with a rewrite and type switch",
   );
+  assert.deepEqual(Object.keys(reordered.suite.cases[0].expectations).sort(), [
+    "department",
+    "refund",
+  ]);
   await call("update_evaluation_definition", {
     evaluationId: scored.id,
     revision: reordered.revision,

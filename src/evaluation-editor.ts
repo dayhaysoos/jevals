@@ -147,8 +147,8 @@ export function createEvaluationEditor(
       const dialog = authoringDialog(
         workspace.suite,
         kind,
-        (value) => {
-          edit.apply(value);
+        (value, scoreLevelsChanged) => {
+          edit.apply(value, scoreLevelsChanged);
           edited();
         },
         existing,

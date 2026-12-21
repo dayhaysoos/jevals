@@ -6,7 +6,7 @@ import {
 } from "./saved-case-presentation.js";
 export { friendlyResultLabel } from "./saved-case-presentation.js";
 import { primitiveMetrics } from "./primitive-metrics.js";
-import { esc } from "./question-presentation.js";
+import { esc, metricDetails } from "./question-presentation.js";
 import {
   unreceivedAnswer,
   type metrics,
@@ -82,14 +82,12 @@ function choiceNeedsReview(row: ResultRow): boolean {
 function probabilityBars(
   entries: [string, number][],
   expected: string,
-  labels?: string[],
+  labelFor: (key: string) => string,
 ): string {
   return `<div class="probability-bars">${entries
     .sort((a, b) => b[1] - a[1])
     .map(([key, value]) => {
-      const label = labels?.[Number(key)]
-        ? `${key}: ${labels[Number(key)]}`
-        : friendlyResultLabel(key);
+      const label = labelFor(key);
       return `<div class="probability-row ${key === expected ? "expected" : ""}"><div><span>${esc(label)}</span>${key === expected ? "<small>Expected</small>" : ""}<strong>${percent(value)}</strong></div><div class="probability-track" aria-hidden="true"><span style="width:${Math.max(0, Math.min(100, value * 100))}%"></span></div></div>`;
     })
     .join("")}</div>`;
@@ -97,7 +95,7 @@ function probabilityBars(
 
 function choiceInspector(
   run: RunView,
-  question: ChoiceQuestion,
+  labelFor: (key: string) => string,
   rows: ResultRow[],
   row: ResultRow,
 ): string {
@@ -111,13 +109,16 @@ function choiceInspector(
     !answer || answer.error
       ? "No usable classification was returned."
       : answer.correct
-        ? `Jev returned ${friendlyResultLabel(selected)}, matching the expected answer with ${percent(expectedSupport)} support.`
-        : `Jev returned ${friendlyResultLabel(selected)} with ${percent(selectedSupport)} support. The expected answer was ${friendlyResultLabel(expected)}, which received ${percent(expectedSupport)}.`;
-  return `<section class="primitive-inspector" aria-labelledby="primitive-inspector-title"><div class="primitive-inspector-heading"><h3 id="primitive-inspector-title">${esc(row.case.name)}</h3><button class="button" type="button" data-trace="${index}">View request trace</button></div><p class="primitive-diagnosis">${esc(status)}</p><div class="primitive-inspector-grid"><section><h4>Classification</h4>${answer?.probabilities ? probabilityBars(Object.entries(answer.probabilities), expected) : `<p class="error">${esc(answer?.error ?? "Probabilities unavailable")}</p>`}<dl class="primitive-signal-list"><div><dt>Expected-answer support</dt><dd>${percent(expectedSupport)}</dd></div><div><dt>Additional model signal</dt><dd>Confidence ${percent(answer?.confidence)}</dd></div></dl></section><section><h4>Case input</h4>${savedCaseMarkup(run, row.case.state, "inspector")}</section></div>${rationaleForDisplay(row.expected?.rationale) ? `<div class="expected-rationale"><h4>Why this is the expected answer</h4><p>${esc(rationaleForDisplay(row.expected?.rationale))}</p></div>` : ""}<details class="structured-result"><summary>Structured result</summary><pre>${esc(JSON.stringify(answer, null, 2))}</pre></details></section>`;
+        ? `Jev returned ${labelFor(selected)}, matching the expected answer with ${percent(expectedSupport)} support.`
+        : `Jev returned ${labelFor(selected)} with ${percent(selectedSupport)} support. The expected answer was ${labelFor(expected)}, which received ${percent(expectedSupport)}.`;
+  return `<section class="primitive-inspector" aria-labelledby="primitive-inspector-title"><div class="primitive-inspector-heading"><h3 id="primitive-inspector-title">${esc(row.case.name)}</h3><button class="button" type="button" data-trace="${index}">View request trace</button></div><p class="primitive-diagnosis">${esc(status)}</p><div class="primitive-inspector-grid"><section><h4>Classification</h4>${answer?.probabilities ? probabilityBars(Object.entries(answer.probabilities), expected, labelFor) : `<p class="error">${esc(answer?.error ?? "Probabilities unavailable")}</p>`}<dl class="primitive-signal-list"><div><dt>Expected-answer support</dt><dd>${percent(expectedSupport)}</dd></div><div><dt>Additional model signal</dt><dd>Confidence ${percent(answer?.confidence)}</dd></div></dl></section><section><h4>Case input</h4>${savedCaseMarkup(run, row.case.state, "inspector")}</section></div>${rationaleForDisplay(row.expected?.rationale) ? `<div class="expected-rationale"><h4>Why this is the expected answer</h4><p>${esc(rationaleForDisplay(row.expected?.rationale))}</p></div>` : ""}<details class="structured-result"><summary>Structured result</summary><pre>${esc(JSON.stringify(answer, null, 2))}</pre></details></section>`;
 }
 
-function choiceCoverage(question: ChoiceQuestion, rows: ResultRow[]): string {
-  const labels = Object.keys(question.criteria);
+function choiceCoverage(
+  labels: string[],
+  rows: ResultRow[],
+  labelFor: (key: string) => string,
+): string {
   const counts = new Map<string, { expected: number; returned: number }>(
     labels.map((key) => [key, { expected: 0, returned: 0 }]),
   );
@@ -133,7 +134,7 @@ function choiceCoverage(question: ChoiceQuestion, rows: ResultRow[]): string {
   ]
     .map(
       ([key, count]) =>
-        `<tr><th scope="row">${esc(friendlyResultLabel(key))}</th><td>${count.expected}</td><td>${count.returned}</td></tr>`,
+        `<tr><th scope="row">${esc(labelFor(key))}</th><td>${count.expected}</td><td>${count.returned}</td></tr>`,
     )
     .join("")}</tbody></table></div></details>`;
 }
@@ -152,6 +153,12 @@ function choiceMarkup(
   selectedCaseId: string,
 ): string {
   const { secondaryLabel, secondary } = primitiveMetrics(question.type, m);
+  const labels = Object.keys(question.criteria);
+  // Readable names must still distinguish every exact option label.
+  const labelFor =
+    new Set(labels.map(friendlyResultLabel)).size === labels.length
+      ? friendlyResultLabel
+      : (key: string) => key;
   const reviewCount = rows.filter(choiceNeedsReview).length;
   const supports = rows
     .map((row) => {
@@ -173,12 +180,12 @@ function choiceMarkup(
         (a, b) => b[1] - a[1],
       );
       const runnerUp = distribution.find(([key]) => key !== selectedAnswer);
-      const returned = `<strong>${esc(friendlyResultLabel(selectedAnswer))}</strong><small>${selectedProbability === undefined ? "Probability unavailable" : `${percent(selectedProbability)} selected`}${choiceNeedsReview(row) && runnerUp ? ` · ${friendlyResultLabel(runnerUp[0])} ${percent(runnerUp[1])}` : ""}</small>`;
-      return `<tr class="${row.case.id === selected?.case.id ? "selected-result-row" : ""}"><td><button class="result-case-button" type="button" data-result-case="${esc(row.case.id)}"><strong>${esc(inputPreview(row.case))}</strong><small>${esc(row.case.name)}</small></button></td><td>${returned}</td><td>${esc(friendlyResultLabel(row.expected?.value))}</td><td>${verdict(row)}</td></tr>`;
+      const returned = `<strong>${esc(labelFor(selectedAnswer))}</strong><small>${selectedProbability === undefined ? "Probability unavailable" : `${percent(selectedProbability)} selected`}${choiceNeedsReview(row) && runnerUp ? ` · ${esc(labelFor(runnerUp[0]))} ${percent(runnerUp[1])}` : ""}</small>`;
+      return `<tr class="${row.case.id === selected?.case.id ? "selected-result-row" : ""}"><td><button class="result-case-button" type="button" data-result-case="${esc(row.case.id)}"><strong>${esc(inputPreview(row.case))}</strong><small>${esc(row.case.name)}</small></button></td><td>${returned}</td><td>${esc(labelFor(String(row.expected?.value ?? "—")))}</td><td>${verdict(row)}</td></tr>`;
     })
     .join("");
   const qualityMetrics = `<dl class="primitive-summary"><div><dt>Matched</dt><dd>${m.correct} / ${m.total}</dd></div><div><dt>Cases to review</dt><dd>${reviewCount}</dd></div><div><dt>Mean expected support</dt><dd>${percent(meanSupport)}</dd></div><div><dt>${secondaryLabel} ↓</dt><dd>${secondary?.toFixed(3) ?? "—"}</dd></div></dl><p class="metric-explainer">Expected support is the probability Jev assigned to the authored answer. Brier also accounts for probability placed on every wrong option; lower is better.</p>`;
-  return `<div class="table-wrap primitive-results-table"><table><thead><tr><th>Input</th><th>Jev returned</th><th>Expected</th><th>Outcome</th></tr></thead><tbody>${tableRows}</tbody></table></div>${selected ? choiceInspector(run, question, rows, selected) : missingInspector(run, selectedCaseId)}<details class="run-quality-summary"><summary>Run quality summary</summary><p class="run-interpretation"><strong>${m.correct} of ${m.total} cases matched the authored answer.</strong> ${reviewCount ? `${reviewCount} ${reviewCount === 1 ? "case needs" : "cases need"} review because the result was wrong, unavailable, or not decisive.` : "Every classification was decisive."}</p>${qualityMetrics}${choiceCoverage(question, rows)}</details>`;
+  return `<div class="table-wrap primitive-results-table"><table><thead><tr><th>Input</th><th>Jev returned</th><th>Expected</th><th>Outcome</th></tr></thead><tbody>${tableRows}</tbody></table></div>${selected ? choiceInspector(run, labelFor, rows, selected) : missingInspector(run, selectedCaseId)}<details class="run-quality-summary"><summary>Run quality summary</summary><p class="run-interpretation"><strong>${m.correct} of ${m.total} cases matched the authored answer.</strong> ${reviewCount ? `${reviewCount} ${reviewCount === 1 ? "case needs" : "cases need"} review because the result was wrong, unavailable, or not decisive.` : "Every classification was decisive."}</p>${qualityMetrics}${choiceCoverage(labels, rows, labelFor)}${metricDetails(question, m)}</details>`;
 }
 
 function scoreTrack(
@@ -211,12 +218,12 @@ function scoreInspector(
       ? answer.score - expected
       : null;
   const diagnosis =
-    difference === null
+    difference === null || answer?.correct == null || answer.error
       ? "No usable score was returned."
-      : Math.abs(difference) <= tolerance
+      : answer.correct
         ? `Jev returned ${answer!.score!.toFixed(2)}, within the allowed ±${tolerance.toFixed(2)} levels of the expected ${expected!.toFixed(2)}.`
         : `Jev returned ${answer!.score!.toFixed(2)}, ${Math.abs(difference).toFixed(2)} levels ${difference > 0 ? "higher" : "lower"} than expected and outside the allowed ±${tolerance.toFixed(2)}.`;
-  return `<section class="primitive-inspector" aria-labelledby="primitive-inspector-title"><div class="primitive-inspector-heading"><h3 id="primitive-inspector-title">${esc(row.case.name)}</h3><button class="button" type="button" data-trace="${index}">View request trace</button></div><p class="primitive-diagnosis">${esc(diagnosis)}</p><div class="score-inspector-scale">${scoreTrack(question, answer?.score ?? null, expected, tolerance)}<div class="score-marker-key"><span><i class="returned"></i>Jev returned</span><span><i class="expected"></i>Expected</span><span><i class="tolerance"></i>Allowed range</span></div></div><div class="primitive-inspector-grid"><section><h4>Level probabilities</h4>${answer?.probabilities ? probabilityBars(Object.entries(answer.probabilities), String(expected), question.criteria) : `<p class="error">${esc(answer?.error ?? "Probabilities unavailable")}</p>`}<dl class="primitive-signal-list"><div><dt>Distance from expected</dt><dd>${difference === null ? "—" : `${difference > 0 ? "+" : ""}${difference.toFixed(2)} levels`}</dd></div><div><dt>Additional model signal</dt><dd>Confidence ${percent(answer?.confidence)}</dd></div></dl></section><section><h4>Case input</h4>${savedCaseMarkup(run, row.case.state, "inspector")}</section></div>${rationaleForDisplay(row.expected?.rationale) ? `<div class="expected-rationale"><h4>Why this is the expected answer</h4><p>${esc(rationaleForDisplay(row.expected?.rationale))}</p></div>` : ""}<details class="structured-result"><summary>Structured result</summary><pre>${esc(JSON.stringify(answer, null, 2))}</pre></details></section>`;
+  return `<section class="primitive-inspector" aria-labelledby="primitive-inspector-title"><div class="primitive-inspector-heading"><h3 id="primitive-inspector-title">${esc(row.case.name)}</h3><button class="button" type="button" data-trace="${index}">View request trace</button></div><p class="primitive-diagnosis">${esc(diagnosis)}</p><div class="score-inspector-scale">${scoreTrack(question, answer?.score ?? null, expected, tolerance)}<div class="score-marker-key"><span><i class="returned"></i>Jev returned</span><span><i class="expected"></i>Expected</span><span><i class="tolerance"></i>Allowed range</span></div></div><div class="primitive-inspector-grid"><section><h4>Level probabilities</h4>${answer?.probabilities ? probabilityBars(Object.entries(answer.probabilities), String(expected), (key) => `${key}: ${question.criteria[Number(key)]}`) : `<p class="error">${esc(answer?.error ?? "Probabilities unavailable")}</p>`}<dl class="primitive-signal-list"><div><dt>Distance from expected</dt><dd>${difference === null ? "—" : `${difference > 0 ? "+" : ""}${difference.toFixed(2)} levels`}</dd></div><div><dt>Additional model signal</dt><dd>Confidence ${percent(answer?.confidence)}</dd></div></dl></section><section><h4>Case input</h4>${savedCaseMarkup(run, row.case.state, "inspector")}</section></div>${rationaleForDisplay(row.expected?.rationale) ? `<div class="expected-rationale"><h4>Why this is the expected answer</h4><p>${esc(rationaleForDisplay(row.expected?.rationale))}</p></div>` : ""}<details class="structured-result"><summary>Structured result</summary><pre>${esc(JSON.stringify(answer, null, 2))}</pre></details></section>`;
 }
 
 function scoreMarkup(
@@ -236,14 +243,11 @@ function scoreMarkup(
       ? answer.score! - row.expected.value
       : 0;
   });
-  const tooHigh = signedDifferences.filter((value, index) => {
-    const tolerance = valid[index].expected?.tolerance ?? 0.5;
-    return value > tolerance;
-  }).length;
-  const tooLow = signedDifferences.filter((value, index) => {
-    const tolerance = valid[index].expected?.tolerance ?? 0.5;
-    return value < -tolerance;
-  }).length;
+  const misses = signedDifferences.filter(
+    (_, i) => valid[i].answer?.correct === false,
+  );
+  const tooHigh = misses.filter((value) => value > 0).length;
+  const tooLow = misses.filter((value) => value < 0).length;
   const worst = signedDifferences.length
     ? Math.max(...signedDifferences.map(Math.abs))
     : null;

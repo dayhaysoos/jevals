@@ -71,12 +71,16 @@ export function replaceQuestions(
   for (let i = 0; i < suite.cases.length; i++)
     suite.cases[i].expectations = valid.cases[i].expectations;
 }
-export function upsertQuestion(suite: Suite, question: Question): void {
+export function upsertQuestion(
+  suite: Suite,
+  question: Question,
+  structural = false,
+): void {
   const index = suite.questions.findIndex((q) => q.id === question.id);
   const next = structuredClone(suite.questions);
   if (index < 0) next.push(question);
   else next[index] = question;
-  replaceQuestions(suite, next);
+  replaceQuestions(suite, next, structural ? [question.id] : []);
 }
 export function removeQuestion(suite: Suite, id: string): void {
   if (!suite.questions.some((q) => q.id === id))

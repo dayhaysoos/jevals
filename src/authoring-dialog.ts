@@ -11,7 +11,7 @@ import { caseStateEdit } from "./case-authoring.js";
 export function authoringDialog(
   suite: Suite,
   kind: "question" | "case",
-  commit: (value: Question | Case) => void,
+  commit: (value: Question | Case, scoreLevelsChanged: boolean) => void,
   existing?: Question | Case,
   remove?: () => void,
 ): HTMLDialogElement {
@@ -136,6 +136,7 @@ export function authoringDialog(
   }
 
   let activeType = "";
+  let scoreLevelsChanged = false;
   const primitiveDrafts = new Map<string, Record<string, string>>();
   let structuredCriteria: (() => Record<string, string> | string[]) | undefined;
   const primitive = () => {
@@ -158,7 +159,7 @@ export function authoringDialog(
       type === "noul"
         ? `<label>${sdkLabel("Yes means", "criteria.true")}<textarea name="yes" rows="2"></textarea></label><label>${sdkLabel("No means", "criteria.false")}<textarea name="no" rows="2"></textarea></label><label>Yes threshold<input name="threshold" type="number" min="0" max="1" step="any" value="0.5" required></label>`
         : type === "choice"
-          ? `<label>${sdkLabel("Options · One label | description per line", "criteria")}<textarea name="criteria" rows="6" placeholder="sandwich | Meets the sandwich definition\nother | Does not meet the definition"></textarea></label>`
+          ? `<label>${sdkLabel("Options · One label | description per line", "criteria")}<textarea name="criteria" rows="6" placeholder="sandwich | Meets the sandwich definition\nother | Does not meet the definition"></textarea></label><p class="hint">Use at least two distinct option labels.</p>`
           : `<label>${sdkLabel("Ordered levels · One description per line, lowest to highest", "criteria")}<textarea name="criteria" rows="6" required placeholder="Poor\nAcceptable\nExcellent"></textarea></label>`;
     for (const el of container.querySelectorAll<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
@@ -174,7 +175,11 @@ export function authoringDialog(
         type === existing.type && existing.type !== "noul"
           ? existing.type === "choice"
             ? Object.entries(existing.criteria)
-            : existing.criteria.map((description) => ["", description])
+            : existing.criteria.map((description, i) => [
+                "",
+                description,
+                String(i),
+              ])
           : [
               ["", ""],
               ["", ""],
@@ -182,11 +187,17 @@ export function authoringDialog(
       const entries = saved?.entries
         ? (JSON.parse(saved.entries) as string[][])
         : initial;
-      container.innerHTML = `<p class="hint">${type === "choice" ? "Options and descriptions" : "Ordered levels · Lowest to highest"}</p><div class="criteria-rows"></div><button type="button" class="add-criterion">Add ${type === "choice" ? "option" : "level"}</button>`;
+      container.innerHTML = `<p class="hint">${type === "choice" ? "Use at least two distinct option labels." : "Ordered levels · Lowest to highest"}</p><div class="criteria-rows"></div><button type="button" class="add-criterion primary">Add ${type === "choice" ? "option" : "level"}</button>`;
       const rows = container.querySelector(".criteria-rows")!;
-      const append = (label: string, description: string) => {
+      const append = (
+        label: string,
+        description: string,
+        originalLevel?: string,
+      ) => {
         const row = document.createElement("fieldset");
-        row.innerHTML = `${type === "choice" ? "<label>Option label<input data-option-label required></label>" : ""}<label>${type === "choice" ? "Description" : "Level description"}<textarea data-option-description rows="3"></textarea></label><button type="button">Remove ${type === "choice" ? "option" : "level"}</button>`;
+        if (originalLevel !== undefined)
+          row.dataset.originalLevel = originalLevel;
+        row.innerHTML = `${type === "choice" ? "<label>Option label<input data-option-label required></label>" : ""}<label>${type === "choice" ? "Description" : "Level description"}<textarea data-option-description rows="3"></textarea></label><button type="button" class="danger">Remove ${type === "choice" ? "option" : "level"}</button>`;
         const labelInput = row.querySelector<HTMLInputElement>("input");
         if (labelInput) labelInput.value = label;
         row.querySelector("textarea")!.value = description;
@@ -218,14 +229,29 @@ export function authoringDialog(
         [...rows.querySelectorAll("fieldset")].map((row) => [
           row.querySelector<HTMLInputElement>("input")?.value ?? "",
           row.querySelector("textarea")!.value,
+          row.dataset.originalLevel ?? "",
         ]);
       const remember = () => {
-        primitiveDrafts.set(type, { entries: JSON.stringify(values()) });
-        rows.querySelectorAll("legend").forEach((legend, index) => {
-          legend.textContent = `Level ${index}`;
+        const entries = values();
+        primitiveDrafts.set(type, { entries: JSON.stringify(entries) });
+        // Compare row identity, since a level can move and be rewritten in
+        // the same edit. Moving it back restores the original order.
+        if (type === "score")
+          scoreLevelsChanged = entries.some(
+            ([, , original], i) => original !== String(i),
+          );
+        rows.querySelectorAll("fieldset").forEach((row, index) => {
+          if (type === "score")
+            row.querySelector("legend")!.textContent = `Level ${index}`;
+          else
+            row
+              .querySelector(".danger")!
+              .setAttribute("aria-label", `Remove option ${index + 1}`);
         });
       };
-      entries.forEach(([label, description]) => append(label, description));
+      entries.forEach(([label, description, original]) =>
+        append(label, description, original),
+      );
       remember();
       container.oninput = remember;
       container.querySelector<HTMLButtonElement>(".add-criterion")!.onclick =
@@ -247,7 +273,9 @@ export function authoringDialog(
         )
           throw Error("Option labels must be nonempty and distinct.");
         return type === "choice"
-          ? Object.fromEntries(entries)
+          ? Object.fromEntries(
+              entries.map(([label, description]) => [label, description]),
+            )
           : entries.map(([, description]) => description);
       };
     }
@@ -390,7 +418,10 @@ export function authoringDialog(
             };
         });
       }
-      commit(value);
+      commit(
+        value,
+        "type" in value && value.type === "score" && scoreLevelsChanged,
+      );
       dialog.close();
     } catch (error) {
       const message = dialog.querySelector<HTMLElement>("#authoring-error")!;

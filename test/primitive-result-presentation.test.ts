@@ -155,7 +155,77 @@ test("Choice results lead with returned values and select the weakest case", () 
   assert.match(markup, /Mixed or Unclear/);
   assert.match(markup, /55% selected/);
   assert.match(markup, /Expected-answer support/);
+  assert.match(markup, /Confusion counts/);
+  assert.match(
+    markup,
+    /<td>mixed_or_unclear<\/td><td>required<\/td><td>1<\/td>/,
+  );
   assert.doesNotMatch(markup, /<th>Confidence<\/th>/);
+});
+
+test("Choice options with matching display names retain their exact labels", () => {
+  const value = run("choice");
+  const question = value.suite.questions[0];
+  if (question.type !== "choice") throw Error("unexpected fixture");
+  question.criteria = { self_serve: "A", "self-serve": "B" };
+  for (const row of value.results) {
+    const answer = row.answers.kind;
+    if (answer.type !== "choice") throw Error("unexpected fixture");
+    answer.choice = "self_serve";
+    answer.probabilities = { self_serve: 0.6, "self-serve": 0.4 };
+    row.case.expectations.kind.value = answer.correct
+      ? "self_serve"
+      : "self-serve";
+  }
+  const markup = primitiveResultsMarkup(
+    value,
+    question,
+    questionResults(value, "kind"),
+    metrics(value, "kind"),
+    "review",
+  );
+  assert.match(
+    markup,
+    /Jev returned self_serve .*expected answer was self-serve/,
+  );
+  assert.doesNotMatch(markup, /Self Serve/);
+});
+
+test("Choice runner-up labels render as text in the review table", () => {
+  const value = run("choice");
+  const question = value.suite.questions[0];
+  const row = value.results[1];
+  const answer = row.answers.kind;
+  if (question.type !== "choice" || answer.type !== "choice")
+    throw Error("unexpected fixture");
+  question.criteria = { required: "Required", "<other>": "Other" };
+  answer.probabilities = { required: 0.55, "<other>": 0.45 };
+  row.case.expectations.kind.value = "<other>";
+  const markup = primitiveResultsMarkup(
+    value,
+    question,
+    questionResults(value, "kind"),
+    metrics(value, "kind"),
+    "review",
+  );
+  assert.match(markup, /&lt;other&gt; 45%/);
+  assert.doesNotMatch(markup, /<other>/);
+});
+
+test("Score diagnosis and miss counts respect the saved verdict at the tolerance boundary", () => {
+  const value = run("score");
+  const question = value.suite.questions[0];
+  if (question.type !== "score") throw Error("unexpected fixture");
+  value.suite.cases[0].expectations.kind.tolerance = 0.1;
+  const markup = primitiveResultsMarkup(
+    value,
+    question,
+    questionResults(value, "kind"),
+    metrics(value, "kind"),
+    "clear",
+  );
+  assert.match(markup, /1.10, within the allowed/);
+  assert.match(markup, /1 high · 0 low/);
 });
 
 test("Score results expose direction, tolerance, and the worst case", () => {

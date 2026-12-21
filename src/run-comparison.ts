@@ -1,6 +1,6 @@
 import { noulDecision } from "./noul-decision.js";
 import { resourceChanges } from "./run-resources.js";
-import { comparePrimitiveMetrics } from "./primitive-metrics.js";
+import { comparePrimitiveMetrics, metricDelta } from "./primitive-metrics.js";
 import { caseAnswer, metricEvidence, type CaseAnswer } from "./questions.js";
 import { orderedRunSummaries } from "./run-history.js";
 import type { BaselineState } from "./run-history-workflow.js";
@@ -110,8 +110,9 @@ function transition(
     const target = Number(expected);
     const oldError = Math.abs(before.score! - target);
     const newError = Math.abs(after.score! - target);
-    if (newError < oldError) return "improved";
-    if (newError > oldError) return "regressed";
+    const change = metricDelta(oldError, newError);
+    if (change < 0) return "improved";
+    if (change > 0) return "regressed";
     return "unchanged";
   }
   if (!before.correct && after.correct) return "improved";
@@ -246,8 +247,8 @@ export function compareAnswerHistory(
     );
     const after = qualityError(question, item, answer);
     if (before === null || after === null) return { kind: "unavailable" };
-    const delta = after - before;
-    if (Math.abs(delta) < 1e-9) return { kind: "unchanged" };
+    const delta = metricDelta(before, after);
+    if (delta === 0) return { kind: "unchanged" };
     return { kind: delta < 0 ? "improved" : "regressed", delta };
   }
   return {

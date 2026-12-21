@@ -126,6 +126,38 @@ test("mixed comparisons use correctness for Noul and absolute error for Score", 
   assert.equal(result.resources!.delta.totalTokens, 0);
 });
 
+test("equidistant fractional Scores do not imply a change in error", () => {
+  function scored(value: number) {
+    const run = view("1", {
+      one: {
+        severity: {
+          type: "score",
+          score: value,
+          confidence: 0.7,
+          probabilities: { 0: 1 - value, 1: value, 2: 0 },
+          correct: true,
+          error: null,
+        },
+      },
+      two: {},
+    });
+    run.suite.cases[0].expectations.severity.value = 0.5;
+    run.results[0].case = run.suite.cases[0];
+    return run;
+  }
+  for (const [a, b] of [
+    [0.3, 0.7],
+    [0.7, 0.3],
+  ]) {
+    const comparison = compareRuns(scored(a), scored(b));
+    assert.equal(comparison.cases[2].transition, "unchanged");
+    assert.equal(comparison.metrics[1].secondaryDelta, 0);
+  }
+  const improvement = compareRuns(scored(0.3), scored(0.6));
+  assert.equal(improvement.cases[2].transition, "improved");
+  assert.ok(improvement.metrics[1].secondaryDelta! < 0);
+});
+
 test("error changes require the same usable Cases for each Primitive", () => {
   const before = view("1", {
     one: { refund: noul(0.25, false), severity: score(1.6, true) },
