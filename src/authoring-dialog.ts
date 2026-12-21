@@ -39,9 +39,23 @@ export function authoringDialog(
   const subject = kind === "question" ? "primitive" : "case";
   dialog.innerHTML = `<form><h2 id="authoring-title">Add ${subject}</h2><p class="hint" id="authoring-help">${kind === "question" ? "Add a Noul, Choice, or Score primitive. Every primitive evaluates the same case state independently." : "Describe an example and the answers you expect."}</p><p class="schema-errors" role="alert" id="authoring-error" tabindex="-1"></p><label>${kind === "question" ? "Primitive" : "Case"} name<input name="name" required maxlength="200" autofocus></label>${kind === "question" ? `<label>${sdkLabel("Primitive type", "type")}<select name="type"><option value="noul">Noul · Yes/no</option><option value="choice">Choice · Select an option</option><option value="score">Score · Ordered rubric</option></select></label><label>${sdkLabel("Instructions", "instructions")}<span class="hint instruction-help" id="primitive-instructions-help">${primitiveInstructionHelp("noul")}</span><textarea name="instructions" rows="3" required aria-describedby="primitive-instructions-help"></textarea></label><div id="primitive-fields"></div>` : `${stateMarkup}${suite.questions.map((q, i) => `<fieldset><legend>${esc(q.name)} · ${esc(q.type)}</legend><label>Expected answer${q.type === "score" ? `<input name="expected_${i}" type="number" min="0" max="${q.criteria.length - 1}" step="any"><span class="hint">${q.criteria.map((level, n) => `${n}: ${esc(level)}`).join(" · ")}</span></label><label>Tolerance · Optional<input name="tolerance_${i}" type="number" min="0" max="${q.criteria.length - 1}" step="any">` : `<select name="expected_${i}"><option value="">Label later</option>${(q.type === "noul" ? ["Yes", "No"] : Object.keys(q.criteria)).map((label, n) => `<option value="${n}">${esc(label)}</option>`).join("")}</select>`}</label><label>Why this answer? · Optional<textarea name="rationale_${i}" rows="2"></textarea></label></fieldset>`).join("")}`}<div class="actions"><button class="primary" type="submit">Add ${subject}</button><button type="button" id="cancel-authoring">Cancel</button></div></form>`;
   const form = dialog.querySelector("form")!;
+  // Inputs strip newlines and textareas normalize them. Preserve the saved
+  // value on a rename, a type round-trip or an edit that was undone.
+  type Control = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  const originals = new WeakMap<Control, { raw: string; displayed: string }>();
+  const fill = (control: Control, raw: string) => {
+    control.value = raw;
+    originals.set(control, { raw, displayed: control.value });
+  };
+  const read = (control: Control | null, trim = false) => {
+    if (!control || control.disabled) return "";
+    const original = originals.get(control);
+    if (original?.displayed === control.value) return original.raw;
+    return trim ? control.value.trim() : control.value;
+  };
   const set = (name: string, value: unknown) => {
-    const input = form.elements.namedItem(name) as HTMLInputElement | null;
-    if (input) input.value = String(value ?? "");
+    const input = form.elements.namedItem(name) as Control | null;
+    if (input) fill(input, String(value ?? ""));
   };
   if (existing) {
     dialog.querySelector("h2")!.textContent =
@@ -149,7 +163,7 @@ export function authoringDialog(
             ...container.querySelectorAll<
               HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
             >("[name]"),
-          ].map((el) => [el.name, el.value]),
+          ].map((el) => [el.name, read(el)]),
         ),
       });
     const type = (form.elements.namedItem("type") as HTMLSelectElement).value;
@@ -165,7 +179,7 @@ export function authoringDialog(
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
     >("[name]")) {
       const saved = primitiveDrafts.get(type)?.[el.name];
-      if (saved !== undefined) el.value = saved;
+      if (saved !== undefined) fill(el, saved);
     }
     activeType = type;
     structuredCriteria = undefined;
@@ -199,8 +213,8 @@ export function authoringDialog(
           row.dataset.originalLevel = originalLevel;
         row.innerHTML = `${type === "choice" ? "<label>Option label<input data-option-label required></label>" : ""}<label>${type === "choice" ? "Description" : "Level description"}<textarea data-option-description rows="3"></textarea></label><button type="button" class="danger">Remove ${type === "choice" ? "option" : "level"}</button>`;
         const labelInput = row.querySelector<HTMLInputElement>("input");
-        if (labelInput) labelInput.value = label;
-        row.querySelector("textarea")!.value = description;
+        if (labelInput) fill(labelInput, label);
+        fill(row.querySelector("textarea")!, description);
         row.querySelector("button")!.onclick = () => {
           row.remove();
           remember();
@@ -227,8 +241,8 @@ export function authoringDialog(
       };
       const values = () =>
         [...rows.querySelectorAll("fieldset")].map((row) => [
-          row.querySelector<HTMLInputElement>("input")?.value ?? "",
-          row.querySelector("textarea")!.value,
+          read(row.querySelector("input")),
+          read(row.querySelector("textarea")),
           row.dataset.originalLevel ?? "",
         ]);
       const remember = () => {
@@ -332,8 +346,8 @@ export function authoringDialog(
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     try {
-      const data = new FormData(form),
-        get = (key: string) => String(data.get(key) ?? "");
+      const get = (key: string, trim = false) =>
+        read(form.elements.namedItem(key) as Control | null, trim);
       const id =
         existing?.id ??
         (kind === "question"
@@ -343,8 +357,8 @@ export function authoringDialog(
       if (kind === "question") {
         const base = {
           id,
-          name: get("name").trim(),
-          instructions: get("instructions").trim(),
+          name: get("name", true),
+          instructions: get("instructions", true),
         };
         const type = get("type");
         const lines = get("criteria")
@@ -393,7 +407,7 @@ export function authoringDialog(
       } else {
         value = {
           id,
-          name: get("name").trim(),
+          name: get("name", true),
           state:
             state.kind === "fields"
               ? state.apply(fields.map((_, i) => get(`state_${i}`)))

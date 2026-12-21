@@ -3,17 +3,39 @@ import { validateSuite } from "./questions.js";
 
 /** Wording and threshold edits can coexist with independent Case edits.
  * Changes to the meaning of an expected answer need a joint review. */
-export function sameAnswerStructure(left: Question[], right: Question[]) {
-  if (left.length !== right.length) return false;
-  return left.every((before) => {
-    const after = right.find((q) => q.id === before.id);
+export function sameAnswerStructure(left: Suite, right: Suite) {
+  if (left.questions.length !== right.questions.length) return false;
+  return left.questions.every((before) => {
+    const after = right.questions.find((q) => q.id === before.id);
     if (!after || before.type !== after.type) return false;
     if (before.type === "choice" && after.type === "choice")
       return (
         JSON.stringify(Object.keys(before.criteria).sort()) ===
         JSON.stringify(Object.keys(after.criteria).sort())
       );
-    return !scoreStructureChanged(before, after);
+    if (before.type !== "score" || after.type !== "score") return true;
+    if (scoreStructureChanged(before, after)) return false;
+    if (JSON.stringify(before.criteria) === JSON.stringify(after.criteria))
+      return true;
+    // Saved rubrics have no row IDs. A rewrite can hide a move, so do not
+    // transfer changed numeric labels between different rubric revisions.
+    const labels = (suite: Suite) =>
+      new Map(
+        suite.cases.flatMap((item) => {
+          const answer = item.expectations[before.id];
+          return answer ? [[item.id, answer] as const] : [];
+        }),
+      );
+    const a = labels(left),
+      b = labels(right);
+    return (
+      a.size === b.size &&
+      [...a].every(
+        ([id, answer]) =>
+          answer.value === b.get(id)?.value &&
+          answer.tolerance === b.get(id)?.tolerance,
+      )
+    );
   });
 }
 

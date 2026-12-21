@@ -163,6 +163,29 @@ test("Choice results lead with returned values and select the weakest case", () 
   assert.doesNotMatch(markup, /<th>Confidence<\/th>/);
 });
 
+test("Choice summaries count all expected labels and separate pending from unavailable Cases", () => {
+  const value = run("choice");
+  const question = value.suite.questions[0];
+  if (question.type !== "choice") throw Error("unexpected fixture");
+  value.results.pop();
+  value.suite.cases[1].expectations.kind.value = "required";
+  const markup = () =>
+    primitiveResultsMarkup(
+      value,
+      question,
+      questionResults(value, "kind"),
+      metrics(value, "kind"),
+      "clear",
+    );
+  value.status = "running";
+  assert.match(markup(), /1 case pending/);
+  assert.match(markup(), /Cases to review<\/dt><dd>0</);
+  value.status = "failed";
+  assert.match(markup(), /Cases to review<\/dt><dd>1</);
+  assert.match(markup(), /Required<\/th><td>2<\/td><td>1<\/td>/);
+  assert.doesNotMatch(markup(), /Every classification was decisive/);
+});
+
 test("Choice options with matching display names retain their exact labels", () => {
   const value = run("choice");
   const question = value.suite.questions[0];
@@ -226,6 +249,31 @@ test("Score diagnosis and miss counts respect the saved verdict at the tolerance
   );
   assert.match(markup, /1.10, within the allowed/);
   assert.match(markup, /1 high · 0 low/);
+});
+
+test("Score review puts actual misses ahead of larger errors inside tolerance", () => {
+  const value = run("score");
+  const question = value.suite.questions[0];
+  if (question.type !== "score") throw Error("unexpected fixture");
+  const [clear, review] = value.suite.cases;
+  clear.expectations.kind.tolerance = 0.05;
+  review.expectations.kind.tolerance = 1;
+  value.results[0].answers.kind.correct = false;
+  value.results[1].answers.kind.correct = true;
+  const rows = questionResults(value, "kind");
+  assert.equal(defaultPrimitiveCaseId(rows, "score"), "clear");
+  const markup = primitiveResultsMarkup(
+    value,
+    question,
+    rows,
+    metrics(value, "kind"),
+    "clear",
+  );
+  assert.ok(
+    markup.indexOf('data-result-case="clear"') <
+      markup.indexOf('data-result-case="review"'),
+  );
+  assert.match(markup, /Worst miss ↓<\/dt><dd>0\.10 levels/);
 });
 
 test("Score results expose direction, tolerance, and the worst case", () => {

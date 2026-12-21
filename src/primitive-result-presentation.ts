@@ -44,7 +44,7 @@ function choiceReviewPriority(row: ResultRow): number {
   return Math.min(support, margin);
 }
 
-function scoreReviewPriority(row: ResultRow): number {
+function scoreDistance(row: ResultRow): number {
   const answer = row.answer;
   if (!answer || answer.type !== "score" || answer.error) return Infinity;
   if (answer.score === null || typeof row.expected?.value !== "number")
@@ -52,14 +52,25 @@ function scoreReviewPriority(row: ResultRow): number {
   return Math.abs(answer.score - row.expected.value);
 }
 
+function compareScoreRows(a: ResultRow, b: ResultRow) {
+  // A larger distance can still pass when Cases have different tolerances.
+  const priority = ({ answer }: ResultRow) =>
+    !answer || answer.error || answer.correct === null
+      ? 0
+      : answer.correct
+        ? 2
+        : 1;
+  return priority(a) - priority(b) || scoreDistance(b) - scoreDistance(a);
+}
+
 export function defaultPrimitiveCaseId(
   rows: ResultRow[],
   type: "choice" | "score",
 ): string | null {
-  const ordered = [...rows].sort((a, b) =>
+  const ordered = [...rows].sort(
     type === "choice"
-      ? choiceReviewPriority(a) - choiceReviewPriority(b)
-      : scoreReviewPriority(b) - scoreReviewPriority(a),
+      ? (a, b) => choiceReviewPriority(a) - choiceReviewPriority(b)
+      : compareScoreRows,
   );
   return ordered[0]?.case.id ?? null;
 }
@@ -115,18 +126,24 @@ function choiceInspector(
 }
 
 function choiceCoverage(
-  labels: string[],
+  run: RunView,
+  question: ChoiceQuestion,
   rows: ResultRow[],
   labelFor: (key: string) => string,
 ): string {
   const counts = new Map<string, { expected: number; returned: number }>(
-    labels.map((key) => [key, { expected: 0, returned: 0 }]),
+    Object.keys(question.criteria).map((key) => [
+      key,
+      { expected: 0, returned: 0 },
+    ]),
   );
+  for (const item of run.suite.cases) {
+    const expected = String(item.expectations[question.id]?.value ?? "");
+    if (counts.has(expected)) counts.get(expected)!.expected++;
+  }
   for (const row of rows) {
-    const expected = String(row.expected?.value ?? "");
     const returned =
       row.answer?.type === "choice" ? String(row.answer.choice ?? "") : "";
-    if (counts.has(expected)) counts.get(expected)!.expected++;
     if (counts.has(returned)) counts.get(returned)!.returned++;
   }
   return `<details class="class-coverage"><summary>Class coverage</summary><div class="table-wrap"><table><thead><tr><th>Option</th><th>Expected cases</th><th>Returned cases</th></tr></thead><tbody>${[
@@ -159,7 +176,18 @@ function choiceMarkup(
     new Set(labels.map(friendlyResultLabel)).size === labels.length
       ? friendlyResultLabel
       : (key: string) => key;
-  const reviewCount = rows.filter(choiceNeedsReview).length;
+  const missing = m.total - rows.length;
+  const pending =
+    missing && unreceivedAnswer(run.status) === "pending" ? missing : 0;
+  const reviewCount = rows.filter(choiceNeedsReview).length + missing - pending;
+  const review = reviewCount
+    ? `${reviewCount} ${reviewCount === 1 ? "case needs" : "cases need"} review because the result was wrong, unavailable, or not decisive.`
+    : pending
+      ? ""
+      : "Every classification was decisive.";
+  const progress = pending
+    ? `${pending} ${pending === 1 ? "case" : "cases"} pending.`
+    : "";
   const supports = rows
     .map((row) => {
       if (row.answer?.type !== "choice") return undefined;
@@ -185,7 +213,7 @@ function choiceMarkup(
     })
     .join("");
   const qualityMetrics = `<dl class="primitive-summary"><div><dt>Matched</dt><dd>${m.correct} / ${m.total}</dd></div><div><dt>Cases to review</dt><dd>${reviewCount}</dd></div><div><dt>Mean expected support</dt><dd>${percent(meanSupport)}</dd></div><div><dt>${secondaryLabel} ↓</dt><dd>${secondary?.toFixed(3) ?? "—"}</dd></div></dl><p class="metric-explainer">Expected support is the probability Jev assigned to the authored answer. Brier also accounts for probability placed on every wrong option; lower is better.</p>`;
-  return `<div class="table-wrap primitive-results-table"><table><thead><tr><th>Input</th><th>Jev returned</th><th>Expected</th><th>Outcome</th></tr></thead><tbody>${tableRows}</tbody></table></div>${selected ? choiceInspector(run, labelFor, rows, selected) : missingInspector(run, selectedCaseId)}<details class="run-quality-summary"><summary>Run quality summary</summary><p class="run-interpretation"><strong>${m.correct} of ${m.total} cases matched the authored answer.</strong> ${reviewCount ? `${reviewCount} ${reviewCount === 1 ? "case needs" : "cases need"} review because the result was wrong, unavailable, or not decisive.` : "Every classification was decisive."}</p>${qualityMetrics}${choiceCoverage(labels, rows, labelFor)}${metricDetails(question, m)}</details>`;
+  return `<div class="table-wrap primitive-results-table"><table><thead><tr><th>Input</th><th>Jev returned</th><th>Expected</th><th>Outcome</th></tr></thead><tbody>${tableRows}</tbody></table></div>${selected ? choiceInspector(run, labelFor, rows, selected) : missingInspector(run, selectedCaseId)}<details class="run-quality-summary"><summary>Run quality summary</summary><p class="run-interpretation"><strong>${m.correct} of ${m.total} cases matched the authored answer.</strong> ${review} ${progress}</p>${qualityMetrics}${choiceCoverage(run, question, rows, labelFor)}${metricDetails(question, m)}</details>`;
 }
 
 function scoreTrack(
@@ -248,12 +276,10 @@ function scoreMarkup(
   );
   const tooHigh = misses.filter((value) => value > 0).length;
   const tooLow = misses.filter((value) => value < 0).length;
-  const worst = signedDifferences.length
-    ? Math.max(...signedDifferences.map(Math.abs))
-    : null;
+  const worst = misses.length ? Math.max(...misses.map(Math.abs)) : null;
   const selected = rows.find((row) => row.case.id === selectedCaseId);
   const tableRows = [...rows]
-    .sort((a, b) => scoreReviewPriority(b) - scoreReviewPriority(a))
+    .sort(compareScoreRows)
     .map((row) => {
       const answer = row.answer?.type === "score" ? row.answer : null;
       const expected =

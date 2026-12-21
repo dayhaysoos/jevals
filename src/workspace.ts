@@ -137,8 +137,7 @@ function reconcile(draft: Draft, saved: Suite) {
     crossed &&
     !same(suite.questions, saved.questions) &&
     !same(suite.cases, saved.cases) &&
-    ((localCases && savedCases) ||
-      !sameAnswerStructure(suite.questions, saved.questions))
+    ((localCases && savedCases) || !sameAnswerStructure(suite, saved))
   ) {
     draft.conflicts.push({
       label: "Primitives and Cases",

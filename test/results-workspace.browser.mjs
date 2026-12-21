@@ -574,6 +574,50 @@ async function checkLocalLinks(page, origin) {
   await page.close();
 }
 
+async function checkPrimitiveRenames(page) {
+  const origin = new URL(page.url()).origin;
+  const original = structuredClone(suite);
+  const [score, noul, choice] = original.questions;
+  score.criteria[0] = "None\r\nNo evidence";
+  noul.yes = "Shown\r\nin full";
+  choice.instructions = "  Classify:\r\n what is important?\n";
+  choice.criteria = { "very\nimportant": "two\r\nlines", B: "Other" };
+  for (const item of original.cases)
+    item.expectations.kind.value = "very\nimportant";
+  const created = await page.request.post(origin + "/api/evaluations", {
+    data: original,
+  });
+  assert.equal(created.status(), 201);
+  const { id } = await created.json();
+  await page.goto(origin + "/evaluations/" + id + "/definition");
+  const dialog = page.locator("#authoring-dialog");
+  for (const question of original.questions) {
+    await page.locator("#edit-question-" + question.id).click();
+    await dialog.locator('[name="name"]').fill("New " + question.name);
+    if (question.type === "choice") {
+      await dialog.locator('[name="type"]').selectOption("score");
+      await dialog.locator('[name="type"]').selectOption("choice");
+    }
+    await dialog.getByRole("button", { name: "Apply changes" }).click();
+    await dialog.waitFor({ state: "detached" });
+  }
+  const endpoint = origin + "/api/evaluations/" + id;
+  const saved = page.waitForResponse(
+    (r) => r.url() === endpoint && r.request().method() === "PUT",
+  );
+  await page.locator("#save").click();
+  assert.equal((await saved).status(), 200);
+  const { suite: edited } = await (await page.request.get(endpoint)).json();
+  assert.deepEqual(edited.cases, original.cases);
+  assert.deepEqual(
+    edited.questions,
+    original.questions.map((q) => ({
+      ...q,
+      name: "New " + q.name,
+    })),
+  );
+}
+
 async function checkCaseStateEdits(page) {
   const origin = new URL(page.url()).origin;
   const text = "First\r\nSecond";
@@ -1561,6 +1605,7 @@ try {
   await checkSaveFeedback(await browser.newPage(), new URL(page.url()).origin);
   await checkDraftReview(browser, new URL(page.url()).origin);
   await checkCaseStateEdits(page);
+  await checkPrimitiveRenames(page);
   assert.deepEqual(errors, []);
   console.log(
     "Results workspace browser acceptance passed: mixed answers, multi-case inspection, 12-run pagination, history selection, Noul diagnosis, expectations, Questions navigation, mobile overflow.",

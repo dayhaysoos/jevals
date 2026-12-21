@@ -583,6 +583,47 @@ test("review keeps Primitive IDs and Case expectations together across competing
   assert.equal(f.writes(), 1);
 });
 
+test("a moved and rewritten rubric cannot absorb new labels for the old scale during review", async () => {
+  for (const labelsSavedFirst of [true, false]) {
+    const f = fixture();
+    const saved = f.documents.get("a")!;
+    const original = {
+      id: "quality",
+      type: "score" as const,
+      name: "Quality",
+      instructions: "Rate quality",
+      criteria: ["Bad", "OK", "Good"],
+    };
+    saved.suite.questions = [original];
+    saved.suite.stateSchema = [];
+    saved.suite.cases = [
+      { id: "one", name: "First", state: "One", expectations: {} },
+    ];
+    const edited = f.workspace;
+    const labeled = new EvaluationWorkspace(f.persistence);
+    await edited.navigate("a");
+    await labeled.navigate("a");
+    edited
+      .beginEdit()
+      .apply({ ...original, criteria: ["Bad", "Good", "Fair"] }, true);
+    labeled.beginEdit().apply({
+      ...labeled.suite.cases[0],
+      expectations: { quality: { value: 2, rationale: "Good" } },
+    });
+    const [first, second] = labelsSavedFirst
+      ? [labeled, edited]
+      : [edited, labeled];
+    await first.save("a");
+    await assert.rejects(second.save("a"), RevisionConflict);
+    await second.reviewLatest();
+    second.applyReview();
+    assert.equal(second.conflicts[0]?.paired, true);
+    await assert.rejects(second.save("a"), /Resolve/);
+    second.resolve(second.conflicts[0], "saved");
+    assert.deepEqual(second.suite, first.suite);
+  }
+});
+
 test("independent wording and Case name changes still merge without a conflict", async () => {
   const f = fixture(),
     w = f.workspace;

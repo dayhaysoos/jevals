@@ -735,7 +735,6 @@ export class RunHistoryWorkflow {
     if (!evaluationId || this.state.pendingRunId) return this.result("ignored");
     this.cancel("refresh");
     const controller = this.controller("refresh");
-    this.refreshFailures.clear();
     const generation = this.generation;
     const selectedId = this.state.run?.id;
     const pageRead = this.reads.historyPage(
@@ -761,7 +760,8 @@ export class RunHistoryWorkflow {
       return this.result("ignored");
 
     // A Run selection can supersede this refresh. Keep the older pages
-    // loading until this response takes ownership of the history cursor.
+    // loading and Retry usable until this response takes ownership.
+    this.refreshFailures.clear();
     this.cancel("history");
     let next = this.state;
     let refreshed = false;

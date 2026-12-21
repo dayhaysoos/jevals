@@ -703,6 +703,38 @@ test("a failed head refresh can retry after complete history was loaded", async 
   assert.equal(f.workflow.snapshot().historyStatus, "ready");
 });
 
+test("selecting another Run during a failed history retry leaves Retry usable", async () => {
+  const f = fixture();
+  const retry = deferred<RunHistoryPage>();
+  const runs = [summary("older", 1), summary("latest", 2)];
+  let reads = 0;
+  f.adapter.historyPage = async () => {
+    if (++reads === 1) throw Error("offline");
+    if (reads === 2) return retry.promise;
+    return { runs, nextCursor: null };
+  };
+  f.views.set("latest", run("latest", 2));
+  f.views.set("older", run("older", 1));
+  f.qualityReads.push(quality("latest"), quality("older"));
+  f.workflow.open({
+    evaluationId: "evaluation",
+    runs,
+    cursor: null,
+    run: run("latest", 2),
+  });
+  await settle();
+  const action = { type: "retry", target: "history" } as const;
+  await f.workflow.send({ type: "refresh" });
+  const interrupted = f.workflow.send(action);
+  await f.workflow.send({ type: "select-run", runId: "older" });
+  retry.resolve({ runs, nextCursor: null });
+  assert.equal((await interrupted).status, "ignored");
+  assert.equal(f.workflow.snapshot().historyStatus, "error");
+  assert.equal((await f.workflow.send(action)).status, "committed");
+  assert.equal(f.workflow.snapshot().historyStatus, "ready");
+  assert.equal(f.workflow.snapshot().run?.id, "older");
+});
+
 test("refresh selects the newest Run when an empty history becomes populated", async () => {
   const f = fixture();
   f.pages.push({
