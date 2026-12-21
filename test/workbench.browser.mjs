@@ -1,4 +1,9 @@
 // Native WebMCP smoke test with an isolated database and simulated Jev provider.
+import {
+  checkWorkbenchRaces,
+  checkRunProgress,
+  checkPendingCreation,
+} from "./workbench-races.mjs";
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -10,6 +15,7 @@ import { Store } from "../src/store.ts";
 import { decodeAnswers } from "../src/questions.ts";
 const dir = mkdtempSync(join(tmpdir(), "jevals-browser-"));
 let responseGate = null;
+let holdAfter = 0;
 let responseMode = "complete";
 const requests = [];
 const provider = createServer((req, res) => {
@@ -18,7 +24,7 @@ const provider = createServer((req, res) => {
   req.on("end", async () => {
     const input = JSON.parse(body);
     requests.push(input);
-    if (responseGate) await responseGate;
+    if (responseGate && requests.length > holdAfter) await responseGate;
     res.setHeader("Content-Type", "application/json");
     if (responseMode === "failed") {
       res.writeHead(500);
@@ -140,6 +146,46 @@ try {
       },
       { name, input, stringArgs },
     );
+  const editor = p.locator("#authoring-dialog");
+  const openCase = (id) => p.locator(`#edit-case-${id}`).click();
+  const openQuestion = (id) => p.locator(`#edit-question-${id}`).click();
+  const caseMessage = editor.getByLabel(/Customer message/);
+  const editorName = editor.locator('[name="name"]');
+  const closeEditor = async (name) => {
+    await editor.getByRole("button", { name, exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+  };
+  const applyEdit = () => closeEditor("Apply changes");
+  const cancelEdit = () => closeEditor("Cancel");
+  const expectStaleEdit = async () => {
+    await editor.getByRole("button", { name: "Apply changes" }).click();
+    assert.match(
+      await editor.getByRole("alert").innerText(),
+      /evaluation changed/i,
+    );
+    await cancelEdit();
+  };
+  const editMessage = async (id, value) => {
+    await openCase(id);
+    await caseMessage.fill(value);
+    await applyEdit();
+  };
+  const renameQuestion = async (id, name) => {
+    await openQuestion(id);
+    await editorName.fill(name);
+    await applyEdit();
+  };
+  const diagnostics = p.locator("#focused-result");
+  const openDiagnostics = async () => {
+    await p.locator("#all-results-run").waitFor();
+    if (!(await diagnostics.evaluate((details) => details.open)))
+      await diagnostics.locator(":scope > summary").click();
+    await diagnostics.locator("#result-question").waitFor();
+  };
+  const selectResult = async (id) => {
+    await openDiagnostics();
+    await diagnostics.locator("#result-question").selectOption(id);
+  };
   const initial = await call("list_evaluations");
   const originalId = initial.evaluations[0].id;
   const suite = {
@@ -183,20 +229,18 @@ try {
   assert.equal(stale.isError, true);
   assert.match(stale.error, /stale/);
   await call("open_evaluation", { evaluationId: created.id, tab: "cases" });
-  assert.equal(
-    await p.locator('[data-state-field="0"]').inputValue(),
-    "Please refund my order.",
-  );
-  await p.locator('[data-state-field="0"]').fill("Unsaved human draft");
+  await openCase("refund-yes");
+  assert.equal(await caseMessage.inputValue(), "Please refund my order.");
+  await caseMessage.fill("Unsaved human draft");
+  await applyEdit();
   const editorUrl = p.url();
   await p.getByRole("button", { name: "Create jeval", exact: true }).click();
   assert.equal(p.url(), editorUrl);
   await p.keyboard.press("Escape");
   await p.waitForFunction(() => document.activeElement.id === "sidebar-create");
-  assert.equal(
-    await p.locator('[data-state-field="0"]').inputValue(),
-    "Unsaved human draft",
-  );
+  await openCase("refund-yes");
+  assert.equal(await caseMessage.inputValue(), "Unsaved human draft");
+  await cancelEdit();
   assert.equal(await p.locator("#webmcp-status").count(), 0);
   const blocked = await call("upsert_evaluation_case", {
     evaluationId: created.id,
@@ -229,9 +273,7 @@ try {
     .first()
     .click();
   await started;
-  await p
-    .locator('[data-state-field="0"]')
-    .fill("Draft edited during navigation");
+  await editMessage("refund-yes", "Draft edited during navigation");
   releaseRequest();
   await destinationClick;
 
@@ -243,11 +285,13 @@ try {
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "cases",
   );
+  await openCase("refund-yes");
   assert.equal(
-    await p.locator('[data-state-field="0"]').inputValue(),
+    await caseMessage.inputValue(),
     "Draft edited during navigation",
   );
-  await p.locator('[data-state-field="0"]').fill("Please refund my order.");
+  await caseMessage.fill("Please refund my order.");
+  await applyEdit();
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(
     () => document.querySelector("#notice").textContent === "Changes saved.",
@@ -292,7 +336,11 @@ try {
   );
   await p.goto(`${url}/evaluations/${created.id}/runs?run=${accepted.id}`);
   await p.waitForURL(`**/results?run=${accepted.id}`);
-  await p.getByRole("button", { name: "Explicit refund", exact: true }).click();
+  await openDiagnostics();
+  await diagnostics
+    .getByRole("button", { name: "Explicit refund", exact: true })
+    .click();
+  await p.locator("#trace pre").waitFor();
   await p.screenshot({
     path: "/tmp/jevals-nav-results-desktop.png",
     fullPage: true,
@@ -307,11 +355,10 @@ try {
     false,
   );
   await p.reload();
-  await p.waitForSelector(".results-panel table");
-  assert.ok(
-    (await p.locator(".results-panel table").innerText()).includes(
-      "Explicit refund",
-    ),
+  await p.locator(".all-run-results").waitFor();
+  assert.match(
+    await p.locator(".all-run-results").innerText(),
+    /Explicit refund/,
   );
   await p.locator("[data-home]").first().click();
   await p.waitForURL(url + "/");
@@ -319,6 +366,16 @@ try {
   assert.equal(await p.locator(".evaluation-table tbody tr").count(), 1);
   await p.locator("#search").fill("no such evaluation");
   assert.equal(await p.locator(".evaluation-table").count(), 0);
+  // Filtering replaces the table. Its new links must still navigate in the
+  // workbench, leaving the search and the prior history entry intact.
+  await p.locator("#search").fill("refund");
+  await p.locator(`#evaluation-list [data-evaluation="${created.id}"]`).click();
+  await p.waitForURL(`${url}/evaluations/${created.id}/results`);
+  await p.locator(".all-run-results").waitFor();
+  await p.goBack();
+  await p.waitForURL(url + "/");
+  assert.equal(await p.locator("#search").inputValue(), "refund");
+  assert.equal(await p.locator(".evaluation-table tbody tr").count(), 1);
   await p.locator("#search").fill("");
   await p.setViewportSize({ width: 1440, height: 950 });
   await p.screenshot({
@@ -419,10 +476,7 @@ try {
   await p
     .locator("#new-description")
     .fill("Description provided during creation.");
-  await p
-    .getByRole("button", { name: "Create evaluation", exact: true })
-    .click();
-  await p.waitForURL("**/definition");
+  await checkPendingCreation(p, url);
   assert.equal(
     await p.locator('[data-suite="name"]').inputValue(),
     "UI-created draft",
@@ -610,9 +664,9 @@ try {
     "request tokens counted once",
   );
   await call("open_evaluation", { evaluationId: created.id, tab: "results" });
-  await p.locator("#result-question").selectOption("urgency");
+  await selectResult("urgency");
   assert.match(await p.locator(".summary").innerText(), /0%/);
-  await p.getByRole("link", { name: "Definition", exact: true }).click();
+  await p.getByRole("link", { name: "Questions", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "definition",
@@ -636,27 +690,30 @@ try {
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "cases",
   );
-  await p.locator("#case-question").selectOption("urgency");
-  assert.ok(await p.locator('[data-case="rationale"]').inputValue());
-  await p.locator('[data-case="expected"]').selectOption("");
-  assert.equal(await p.locator('[data-case="rationale"]').inputValue(), "");
-  assert.equal(await p.locator('[data-case="rationale"]').isDisabled(), true);
-  await p.locator('[data-case="expected"]').selectOption("false");
-  assert.equal(await p.locator('[data-case="rationale"]').inputValue(), "");
-  await p
-    .locator('[data-case="rationale"]')
-    .fill("Reviewed: no immediate deadline.");
+  await openCase("refund-yes");
+  const urgency = editor.getByRole("group", { name: /Urgency/ });
+  const urgencyAnswer = urgency.getByRole("combobox");
+  const urgencyReason = urgency.getByLabel(/Why this answer/);
+  assert.ok(await urgencyReason.inputValue());
+  await urgencyAnswer.selectOption({ label: "Label later" });
+  assert.equal(await urgencyReason.inputValue(), "");
+  assert.equal(await urgencyReason.isDisabled(), true);
+  await urgencyAnswer.selectOption({ label: "No" });
+  assert.equal(await urgencyReason.inputValue(), "");
+  await urgencyReason.fill("Reviewed: no immediate deadline.");
+  await applyEdit();
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(
     () => document.querySelector("#notice").textContent === "Changes saved.",
   );
   await p.reload();
-  await p.waitForSelector("#case-question");
-  await p.locator("#case-question").selectOption("urgency");
+  await openCase("refund-yes");
   assert.equal(
-    await p.locator('[data-case="rationale"]').inputValue(),
+    await urgencyReason.inputValue(),
     "Reviewed: no immediate deadline.",
   );
+  assert.equal(await urgencyAnswer.locator("option:checked").innerText(), "No");
+  await cancelEdit();
   collection = await call("get_evaluation", { evaluationId: created.id });
   collection = await call("remove_evaluation_question", {
     evaluationId: created.id,
@@ -689,7 +746,9 @@ try {
     revision: collection.revision,
   });
   await archiveEntered;
-  await p.locator('[data-case="name"]').fill("Edited while archive pending");
+  await openCase("refund-yes");
+  await editorName.fill("Edited while archive pending");
+  await applyEdit();
   releaseArchive();
   const racedArchive = await pendingArchive;
   assert.ok(racedArchive.archivedAt);
@@ -794,18 +853,19 @@ try {
   await p.screenshot({ path: "/tmp/jevals-sidebar-play.png", fullPage: true });
   await sidebarPlay.click();
   await p.waitForURL(`**/results?run=*`);
+  await openDiagnostics();
   await p.waitForSelector('.primary-results [data-run-outcome="complete"]');
   assert.equal(
     requests.length - beforeSidebarRun,
     1,
     "explicit play button runs exactly once",
   );
-  await p.getByRole("link", { name: "Definition", exact: true }).click();
+  await p.getByRole("link", { name: "Questions", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "definition",
   );
-  await p.locator('[data-question="name"]').fill("Unsaved question name");
+  await renameQuestion("judgment", "Unsaved question name");
   assert.equal(
     await p.locator(`[data-sidebar-run="${created.id}"]`).isDisabled(),
     true,
@@ -949,6 +1009,7 @@ try {
   await p.goto(
     `${url}/evaluations/${outcomeEval.id}/results?run=${partial.run.id}`,
   );
+  await openDiagnostics();
   await p.waitForSelector('.primary-results [data-run-outcome="partial"]');
   assert.equal(
     await p
@@ -978,10 +1039,13 @@ try {
     ),
     /Refund · Second judgment/,
   );
-  await p.locator("#result-question").selectOption("second");
+  await selectResult("second");
   assert.match(await p.locator(".summary").textContent(), /Incomplete/);
-  assert.match(await p.locator(".verdict").first().textContent(), /Error/);
-  await p.locator("#result-question").selectOption("judgment");
+  assert.match(
+    await diagnostics.locator(".verdict").first().textContent(),
+    /Error/,
+  );
+  await selectResult("judgment");
   assert.match(await p.locator(".summary").textContent(), /100%/);
   const visualDir = mkdtempSync(join(tmpdir(), "jevals-noul-foundation-"));
   await p.screenshot({
@@ -1007,6 +1071,7 @@ try {
   await p.goto(
     `${url}/evaluations/${outcomeEval.id}/results?run=${failed.run.id}`,
   );
+  await openDiagnostics();
   await p.waitForSelector('.primary-results [data-run-outcome="failed"]');
   assert.equal(
     await p.locator('.primary-results [data-run-outcome="failed"] svg').count(),
@@ -1053,7 +1118,7 @@ try {
     ],
   });
   await call("open_evaluation", { evaluationId: draftEval.id, tab: "cases" });
-  await p.locator('[data-state-field="0"]').fill("Snapshot sent to storage");
+  await editMessage("draft", "Snapshot sent to storage");
   let enteredSave, releaseSave;
   const saveEntered = new Promise((resolve) => {
     enteredSave = resolve;
@@ -1074,22 +1139,24 @@ try {
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await saveEntered;
   assert.equal(await p.locator("#save").isDisabled(), true);
+  await openCase("draft");
   assert.equal(
-    await p.locator('[data-state-field="0"]').isEnabled(),
+    await caseMessage.isEnabled(),
     true,
     "editing stays available during save",
   );
-  await p
-    .locator('[data-state-field="0"]')
-    .fill("Newer edit during pending save");
+  await caseMessage.fill("Newer edit during pending save");
+  await applyEdit();
   const refreshTrigger = await call("create_evaluation", {
     name: "Agent refresh during save",
   });
   assert.ok(refreshTrigger.id);
+  await openCase("draft");
   assert.equal(
-    await p.locator('[data-state-field="0"]').inputValue(),
+    await caseMessage.inputValue(),
     "Newer edit during pending save",
   );
+  await cancelEdit();
   await call("open_evaluation", { evaluationId: originalId, tab: "results" });
   const blockedDuringSave = await call("update_evaluation_definition", {
     evaluationId: draftEval.id,
@@ -1110,10 +1177,12 @@ try {
   );
   await p.unroute(draftEndpoint, saveRoute);
   await call("open_evaluation", { evaluationId: draftEval.id, tab: "cases" });
+  await openCase("draft");
   assert.equal(
-    await p.locator('[data-state-field="0"]').inputValue(),
+    await caseMessage.inputValue(),
     "Newer edit during pending save",
   );
+  await cancelEdit();
   assert.match(await p.locator("#save-state").textContent(), /Unsaved/);
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(
@@ -1155,9 +1224,7 @@ try {
     changes: { name: "Agent replacement" },
   });
   await agentReadEntered;
-  await p
-    .locator('[data-state-field="0"]')
-    .fill("Human edit during agent read");
+  await editMessage("draft", "Human edit during agent read");
   releaseAgentRead();
   const agentRejected = await delayedAgent;
   assert.equal(agentRejected.isError, true);
@@ -1177,17 +1244,17 @@ try {
   );
   assert.equal(savedAfterAgentRead.suite.name, "Draft reconciliation");
   // Editing a question after a completed save still targets the current document.
-  await p.getByRole("link", { name: "Definition", exact: true }).click();
+  await p.getByRole("link", { name: "Questions", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "definition",
   );
-  await p.locator('[data-question="name"]').fill("First saved name");
+  await renameQuestion("judgment", "First saved name");
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(
     () => document.querySelector("#notice").textContent === "Changes saved.",
   );
-  await p.locator('[data-question="name"]').fill("Second saved name");
+  await renameQuestion("judgment", "Second saved name");
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(
     () => document.querySelector("#notice").textContent === "Changes saved.",
@@ -1256,7 +1323,8 @@ try {
   assert.ok(mixed.id);
   assert.equal("instructions" in mixed.suite, false);
   await call("open_evaluation", { evaluationId: mixed.id, tab: "definition" });
-  const questionInput = p.locator('[data-question="instructions"]');
+  await openQuestion("department");
+  const questionInput = editor.locator('[name="instructions"]');
   const originalInstructions = await questionInput.inputValue();
   await questionInput.fill(
     "Route `message` to `returns`; ignore `missing_field`.",
@@ -1282,7 +1350,9 @@ try {
   await p.setViewportSize({ width: 390, height: 844 });
   await p.waitForFunction(
     () => {
-      const element = document.querySelector('[data-question="instructions"]');
+      const element = document.querySelector(
+        '#authoring-dialog [name="instructions"]',
+      );
       return element.scrollHeight <= element.clientHeight + 1;
     },
     undefined,
@@ -1290,55 +1360,65 @@ try {
   );
   await p.setViewportSize({ width: 1440, height: 950 });
   await questionInput.fill(originalInstructions);
-  await p.locator('[data-choice-label="returns"]').fill("returns_renamed");
-  await p.locator('[data-question="instructions"]').click();
-  await p.waitForSelector('[data-choice-label="returns_renamed"]');
+  const optionLabels = editor.getByLabel("Option label", { exact: true });
+  const optionDescriptions = editor.locator("[data-option-description]");
+  assert.equal(await optionLabels.first().inputValue(), "returns");
+  await optionLabels.first().fill("returns_renamed");
+  await applyEdit();
   await p.getByRole("link", { name: "Cases", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "cases",
   );
-  assert.equal(await p.locator('[data-case="expected"]').inputValue(), "");
-  assert.match(
-    await p.locator('[data-index="0"] small').innerText(),
-    /Needs expected/,
-  );
-  await p.locator('[data-case="expected"]').selectOption("returns_renamed");
+  const ticketCount = p.locator("#edit-case-ticket small");
+  const department = editor.getByRole("group", { name: /Support department/ });
+  const departmentAnswer = department.getByRole("combobox");
+  const departmentReason = department.getByLabel(/Why this answer/);
+  assert.match(await ticketCount.innerText(), /^1 expected answer/);
+  await openCase("ticket");
+  assert.equal(await departmentAnswer.inputValue(), "");
   assert.equal(
-    await p.locator('[data-index="0"] small').innerText(),
-    "Expected returns_renamed",
+    await editor
+      .getByRole("group", { name: /Refund requested/ })
+      .locator("option:checked")
+      .innerText(),
+    "Yes",
   );
-  await p.getByRole("link", { name: "Definition", exact: true }).click();
+  await departmentAnswer.selectOption({ label: "returns_renamed" });
+  await applyEdit();
+  assert.equal(await ticketCount.innerText(), "2 expected answers");
+  await openCase("ticket");
+  assert.equal(
+    await departmentAnswer.locator("option:checked").innerText(),
+    "returns_renamed",
+  );
+  await cancelEdit();
+  await p.getByRole("link", { name: "Questions", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "definition",
   );
-  await p.locator('[data-choice-label="returns_renamed"]').fill("returns");
-  await p.locator('[data-question="instructions"]').click();
-  await p.waitForSelector('[data-choice-label="returns"]');
-  await p.locator('[data-choice-label="shipping"]').fill("shipping_renamed");
-  await p.keyboard.press("Tab");
-  assert.equal(
-    await p
-      .locator('[data-choice-description="shipping_renamed"]')
-      .evaluate((el) => document.activeElement === el),
-    true,
-    "label commit preserves Tab progression to description",
-  );
-  await p.locator('[data-choice-label="shipping_renamed"]').fill("shipping");
-  await p.keyboard.press("Tab");
-  assert.equal(
-    await p
-      .locator('[data-choice-description="shipping"]')
-      .evaluate((el) => document.activeElement === el),
-    true,
-  );
-  await p.getByRole("button", { name: "Add option", exact: true }).click();
-  assert.equal(await p.locator("[data-choice-label]").count(), 4);
-  await p
-    .getByRole("button", { name: "Remove option option_1", exact: true })
-    .click();
-  assert.equal(await p.locator("[data-choice-label]").count(), 3);
+  await openQuestion("department");
+  assert.equal(await optionLabels.first().inputValue(), "returns_renamed");
+  await optionLabels.first().fill("returns");
+  const shipping = optionLabels.nth(1);
+  assert.equal(await shipping.inputValue(), "shipping");
+  for (const label of ["shipping_renamed", "shipping"]) {
+    await shipping.fill(label);
+    await p.keyboard.press("Tab");
+    assert.equal(
+      await optionDescriptions
+        .nth(1)
+        .evaluate((el) => document.activeElement === el),
+      true,
+      "Tab moves from the edited option label to its description",
+    );
+  }
+  await editor.getByRole("button", { name: "Add option", exact: true }).click();
+  assert.equal(await optionLabels.count(), 4);
+  await editor.getByRole("button", { name: "Remove option" }).last().click();
+  assert.equal(await optionLabels.count(), 3);
+  await applyEdit();
   await p.getByRole("button", { name: "Add primitive", exact: true }).click();
   await p.locator('#authoring-dialog [name="type"]').selectOption("choice");
   await p.locator('#authoring-dialog [name="name"]').fill("Another choice");
@@ -1364,29 +1444,30 @@ try {
   await p.setViewportSize({ width: 1440, height: 950 });
   await p.locator('#authoring-dialog button[type="submit"]').click();
   await p.waitForSelector("#authoring-dialog", { state: "detached" });
-  assert.equal(await p.locator("[data-choice-label]").count(), 2);
-  await p
-    .getByRole("button", { name: "Remove primitive", exact: true })
-    .click();
+  const addedChoice = p.getByRole("button", { name: /Another choice/ });
+  await addedChoice.click();
+  assert.equal(await optionLabels.count(), 2);
+  await closeEditor("Remove question");
+  assert.equal(await addedChoice.count(), 0);
   await p.getByRole("link", { name: "Cases", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "cases",
   );
-  await p.locator('[data-case="expected"]').selectOption("returns");
-  await p
-    .locator('[data-case="rationale"]')
-    .fill("Wrong-size refund goes to returns.");
-  await p.locator('[data-case="expected"]').selectOption("");
-  assert.equal(
-    await p.locator('[data-index="0"] small').innerText(),
-    "Needs expected answer",
-  );
-  await p.locator('[data-case="expected"]').selectOption("returns");
-  assert.equal(
-    await p.locator('[data-index="0"] small').innerText(),
-    "Expected returns",
-  );
+  await openCase("ticket");
+  assert.equal(await departmentAnswer.inputValue(), "");
+  await departmentAnswer.selectOption({ label: "returns" });
+  await departmentReason.fill("Wrong-size refund goes to returns.");
+  await departmentAnswer.selectOption({ label: "Label later" });
+  assert.equal(await departmentReason.inputValue(), "");
+  await applyEdit();
+  assert.match(await ticketCount.innerText(), /^1 expected answer/);
+  await openCase("ticket");
+  assert.equal(await departmentAnswer.inputValue(), "");
+  await departmentAnswer.selectOption({ label: "returns" });
+  await departmentReason.fill("Wrong-size refund goes to returns.");
+  await applyEdit();
+  assert.equal(await ticketCount.innerText(), "2 expected answers");
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(
     () => document.querySelector("#notice").textContent === "Changes saved.",
@@ -1395,7 +1476,7 @@ try {
   assert.equal(mixed.suite.cases[0].expectations.department.value, "returns");
   const choiceVisualDir = mkdtempSync(join(tmpdir(), "jevals-choice-"));
   await p.setViewportSize({ width: 1440, height: 950 });
-  await p.getByRole("link", { name: "Definition", exact: true }).click();
+  await p.getByRole("link", { name: "Questions", exact: true }).click();
   await p.waitForFunction(
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "definition",
@@ -1427,7 +1508,7 @@ try {
   assert.equal(mixedRun.questionMetrics.refund.accuracy, 1);
   assert.equal(mixedRun.metrics.inputTokens, 100);
   await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
-  await p.locator("#result-question").selectOption("department");
+  await selectResult("department");
   assert.equal(await p.locator(".primitive-results-table").isVisible(), true);
   assert.equal(
     await p.locator(".run-quality-summary").getAttribute("open"),
@@ -1440,7 +1521,7 @@ try {
   );
   await p.locator(".run-quality-summary > summary").click();
   assert.equal(
-    await p
+    await diagnostics
       .getByRole("columnheader", { name: "Jev returned", exact: true })
       .count(),
     1,
@@ -1478,11 +1559,16 @@ try {
     (page) => document.querySelector(".workspace")?.dataset.page === page,
     "cases",
   );
-  await p.locator("#case-question").selectOption("department");
+  await openCase("ticket");
+  assert.equal(
+    await departmentAnswer.locator("option:checked").innerText(),
+    "returns",
+  );
   await p.screenshot({
     path: join(choiceVisualDir, "cases-mobile.png"),
     fullPage: true,
   });
+  await cancelEdit();
   await p.setViewportSize({ width: 1440, height: 950 });
   responseMode = "partial-choice";
   const partialChoiceAccepted = await call("run_evaluation", {
@@ -1498,7 +1584,7 @@ try {
   assert.equal(partialChoice.questionMetrics.refund.accuracy, 1);
   assert.equal(partialChoice.questionMetrics.department.accuracy, null);
   await call("open_evaluation", { evaluationId: mixed.id, tab: "results" });
-  await p.locator("#result-question").selectOption("refund");
+  await selectResult("refund");
   await p.locator("[data-trace]").click();
   assert.doesNotMatch(
     await p.locator("#trace .trace-meta").innerText(),
@@ -1548,7 +1634,7 @@ try {
     true,
   );
   await p.setViewportSize({ width: 1440, height: 950 });
-  await p.locator("#result-question").selectOption("department");
+  await selectResult("department");
   assert.match(
     await p.locator(".primitive-results-table tbody").innerText(),
     /Error/,
@@ -1643,6 +1729,7 @@ try {
     evaluationId: singleNoul.id,
     tab: "results",
   });
+  await p.locator(".comparison-history > summary").click();
   await p.waitForSelector(".noul-quality-grid");
   assert.equal(
     singleNoulQualityRequests,
@@ -1650,6 +1737,7 @@ try {
     "returning after a canceled Noul load starts a fresh request",
   );
   await p.unroute(singleNoulQualityMatcher);
+  await p.locator("#question-overview-chart svg").waitFor();
   assert.equal(
     await p.locator("#question-overview-chart svg").count(),
     1,
@@ -1820,16 +1908,24 @@ try {
   assert.equal(await p.locator(".run-history-surface").count(), 1);
   assert.equal(await p.locator(".results-panel").count(), 1);
   assert.equal(
-    await p.locator(".results > :first-child").getAttribute("class"),
-    "results-panel primary-results",
-    "Choice case results precede comparison history",
+    await p
+      .getByRole("button", { name: "Run results", exact: true })
+      .getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.equal(
+    await p
+      .locator(".all-run-results ~ #focused-result ~ .comparison-history")
+      .count(),
+    1,
+    "all answers precede focused diagnostics and comparison history",
   );
   assert.equal(
     await p.locator(".comparison-history").getAttribute("open"),
     null,
   );
   await p.locator(".comparison-history > summary").click();
-  await p.locator("#result-question").selectOption("department");
+  await selectResult("department");
   assert.equal(traceFetches, 0);
   await p.waitForSelector("#retry-history");
   await p.waitForTimeout(100);
@@ -1959,6 +2055,10 @@ try {
     1,
     "Noul quality failures wait for an explicit retry",
   );
+  // Reopening comparison history must not register another retry handler.
+  await p.locator(".comparison-history > summary").click();
+  await p.locator("#retry-noul-quality").waitFor({ state: "hidden" });
+  await p.locator(".comparison-history > summary").click();
   await p.locator("#retry-noul-quality").click();
   await p.waitForSelector(".noul-quality-grid");
   assert.equal(noulQualityAttempts, 2);
@@ -2007,7 +2107,7 @@ try {
     .locator(".noul-quality-grid .quality-cell.miss button")
     .first()
     .click();
-  await p.waitForURL(`**/results?run=${historyIds[2]}`);
+  await p.waitForURL(`**/results?run=${historyIds[2]}&question=refund`);
   await p.waitForSelector("#case-diagnosis .diagnosis-state.miss");
   const diagnosisMotion = await p.evaluate(async () => {
     const diagnosis = document.querySelector("#case-diagnosis");
@@ -2102,7 +2202,7 @@ try {
   });
   await p.setViewportSize({ width: 390, height: 844 });
   await p.locator("#history-run-picker").selectOption(historyIds[0]);
-  await p.waitForURL(`**/results?run=${historyIds[0]}`);
+  await p.waitForURL(`**/results?run=${historyIds[0]}&question=refund`);
   assert.match(
     await p.locator("#run-inspector").innerText(),
     /First run on this exact case set[\s\S]*Primitive metrics[\s\S]*Accuracy[\s\S]*Brier error/,
@@ -2147,7 +2247,7 @@ try {
     await p.locator("#trace pre").innerText(),
     /"questionId": "refund"/,
   );
-  await p.locator("#result-question").selectOption("department");
+  await selectResult("department");
   assert.equal(await p.locator(".probability-bars").count(), 1);
   assert.match(
     await p.locator(".primitive-results-table tbody").innerText(),
@@ -2203,7 +2303,7 @@ try {
   await p.unroute(traceMatcher);
   p.off("request", traceCounter);
   await p.reload();
-  await p.waitForSelector("#result-question");
+  await openDiagnostics();
   assert.ok(p.url().endsWith(`?run=${historyIds.at(-1)}`));
   const wrongRun = await fetch(
     `${url}/api/evaluations/${historyEval.id}?includeRun=1&run=${mixedAccepted.id}`,
@@ -2278,9 +2378,17 @@ try {
     ],
   });
   await call("open_evaluation", { evaluationId: scored.id, tab: "definition" });
-  await p.getByRole("button", { name: "Severity score", exact: true }).click();
-  assert.equal(await p.locator("[data-score-level]").count(), 3);
-  await p.locator('[data-score-up="2"]').click();
+  await openQuestion("severity");
+  assert.equal(await optionDescriptions.count(), 3);
+  await editor
+    .getByRole("group", { name: "Level 2" })
+    .getByRole("button", { name: "Move up" })
+    .click();
+  assert.equal(
+    await optionDescriptions.nth(1).inputValue(),
+    "Blocking, no workaround",
+  );
+  await applyEdit();
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(() =>
     document.querySelector("#notice")?.textContent.includes("Changes saved."),
@@ -2357,7 +2465,7 @@ try {
   assert.equal(scoreReport.questionMetrics.severity.accuracy, 1);
   assert.equal(Object.keys(requests.at(-1).questions).length, 3);
   await call("open_evaluation", { evaluationId: scored.id, tab: "results" });
-  await p.locator("#result-question").selectOption("severity");
+  await selectResult("severity");
   assert.equal(await p.locator(".primitive-results-table").isVisible(), true);
   await p.locator(".run-quality-summary > summary").click();
   assert.match(
@@ -2430,8 +2538,18 @@ try {
     ],
   });
   await call("open_evaluation", { evaluationId: reviewEval.id, tab: "cases" });
-  assert.equal(await p.locator('[data-case="expected"]').inputValue(), "1.5");
-  await p.locator('[data-case="expected"]').fill("1.25");
+  await openCase("review-case");
+  const rating = editor.getByRole("spinbutton", { name: /Expected answer/ });
+  assert.equal(await rating.inputValue(), "1.5");
+  const tolerance = editor.getByRole("spinbutton", { name: /Tolerance/ });
+  await tolerance.fill("0.2");
+  await rating.fill("");
+  assert.equal(await tolerance.isDisabled(), true);
+  assert.equal(await tolerance.inputValue(), "");
+  await rating.fill("1.25");
+  assert.equal(await tolerance.isEnabled(), true);
+  await editor.getByLabel(/Why this answer/).fill("Between levels");
+  await applyEdit();
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(() =>
     document.querySelector("#notice")?.textContent.includes("Changes saved."),
@@ -2440,13 +2558,25 @@ try {
     evaluationId: reviewEval.id,
   });
   assert.equal(reviewCurrent.suite.cases[0].expectations.rating.value, 1.25);
-  await p.locator('[data-state-key="food"]').focus();
+  await openCase("review-case");
+  const food = editor.getByLabel(/^Food/);
+  await food.focus();
   await call("update_evaluation_definition", {
     evaluationId: reviewEval.id,
     revision: reviewCurrent.revision,
     changes: { stateSchema: [...reviewSchema].reverse() },
   });
-  await p.locator('[data-state-key="food"]').fill("bagel");
+  await editor.getByRole("button", { name: "Remove case" }).click();
+  assert.match(
+    await editor.getByRole("alert").innerText(),
+    /evaluation changed/i,
+  );
+  await food.fill("Do not overwrite the reordered schema");
+  await expectStaleEdit();
+  await openCase("review-case");
+  assert.equal(await food.inputValue(), "hot dog");
+  await food.fill("bagel");
+  await applyEdit();
   await p.getByRole("button", { name: "Save changes", exact: true }).click();
   await p.waitForFunction(() =>
     document.querySelector("#notice")?.textContent.includes("Changes saved."),
@@ -2539,7 +2669,8 @@ try {
     evaluationId: reviewEval.id,
     tab: "definition",
   });
-  await p.locator('[data-score-level="0"]').focus();
+  await openQuestion("rating");
+  await optionDescriptions.first().focus();
   const reversedReviewQuestion = {
     ...reviewCurrent.suite.questions[0],
     criteria: ["High", "Medium", "Low"],
@@ -2549,8 +2680,15 @@ try {
     revision: reviewCurrent.revision,
     changes: { questions: [reversedReviewQuestion] },
   });
-  await p.locator('[data-score-level="0"]').fill("Do not overwrite High");
-  assert.match(await p.locator("#notice").innerText(), /primitive changed/);
+  await optionDescriptions.first().fill("Do not overwrite High");
+  await editor.getByRole("button", { name: "Remove question" }).click();
+  assert.match(
+    await editor.getByRole("alert").innerText(),
+    /evaluation changed/i,
+  );
+  await expectStaleEdit();
+  assert.equal(await p.locator("#edit-question-rating").count(), 1);
+  assert.equal(await p.locator("#save-state").innerText(), "");
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   assert.deepEqual(reviewCurrent.suite.questions[0].criteria, [
     "High",
@@ -2577,7 +2715,10 @@ try {
     evaluationId: reviewEval.id,
     tab: "definition",
   });
-  await p.locator('[data-choice-description="other"]').focus();
+  await openQuestion("rating");
+  const otherDescription = optionDescriptions.last();
+  assert.equal(await otherDescription.inputValue(), "Other");
+  await otherDescription.focus();
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   await call("update_evaluation_definition", {
     evaluationId: reviewEval.id,
@@ -2591,10 +2732,8 @@ try {
       ],
     },
   });
-  await p
-    .locator('[data-choice-description="other"]')
-    .fill("Do not recreate removed option");
-  assert.match(await p.locator("#notice").innerText(), /primitive changed/);
+  await otherDescription.fill("Do not recreate removed option");
+  await expectStaleEdit();
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   assert.equal("other" in reviewCurrent.suite.questions[0].criteria, false);
   const noulReview = {
@@ -2612,15 +2751,17 @@ try {
     changes: { questions: [noulReview] },
   });
   await call("open_evaluation", { evaluationId: reviewEval.id, tab: "cases" });
-  await p.locator('[data-case="expected"]').focus();
+  await openCase("review-case");
+  const membership = editor.getByRole("combobox");
+  await membership.focus();
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   await call("update_evaluation_definition", {
     evaluationId: reviewEval.id,
     revision: reviewCurrent.revision,
     changes: { questions: [choiceReview] },
   });
-  await p.locator('[data-case="expected"]').selectOption("true");
-  assert.match(await p.locator("#notice").innerText(), /primitive changed/);
+  await membership.selectOption({ label: "Yes" });
+  await expectStaleEdit();
   reviewCurrent = await call("get_evaluation", { evaluationId: reviewEval.id });
   assert.equal("rating" in reviewCurrent.suite.cases[0].expectations, false);
   console.log(
@@ -2719,14 +2860,22 @@ try {
   );
   await p.locator('#authoring-dialog button[type="submit"]').click();
   await p.waitForSelector("#authoring-dialog", { state: "detached" });
+  const firstCase = p.locator('[data-index="0"]');
+  await firstCase.click();
   assert.equal(
-    JSON.parse(await p.locator("#state-preview").textContent()).definition,
+    await editor.getByLabel(/Sandwich definition/).inputValue(),
     "Bread with filling",
   );
-  // Creation must not reject or rewrite unrelated, temporarily incomplete draft fields.
+  // An invalid modal edit stays isolated. Unrelated incomplete Jeval fields can remain in the Draft.
   await p.setViewportSize({ width: 1440, height: 950 });
-  await p.locator('[data-case="name"]').fill("");
-  await p.getByRole("link", { name: "Definition", exact: true }).click();
+  await editorName.fill("");
+  await editor.getByRole("button", { name: "Apply changes" }).click();
+  assert.equal(
+    await editorName.evaluate((input) => input.validity.valueMissing),
+    true,
+  );
+  await cancelEdit();
+  await p.getByRole("link", { name: "Questions", exact: true }).click();
   await p.locator('[data-suite="name"]').fill("");
   await p.locator('[data-suite="model"]').fill("");
   await p.locator("#add-question").click();
@@ -2740,7 +2889,7 @@ try {
   await p.waitForSelector("#authoring-dialog", { state: "detached" });
   assert.equal(await p.locator('[data-suite="name"]').inputValue(), "");
   assert.equal(await p.locator('[data-suite="model"]').inputValue(), "");
-  assert.equal(await p.locator('[data-index="0"] span').textContent(), "");
+  assert.equal(await firstCase.locator("span").textContent(), "Hot dog");
   assert.equal(await p.locator("[data-question-id]").count(), 2);
   await p.getByRole("link", { name: "Cases", exact: true }).click();
   await p.locator("#add").click();
@@ -2751,7 +2900,7 @@ try {
   await p.locator('#authoring-dialog button[type="submit"]').click();
   await p.waitForSelector("#authoring-dialog", { state: "detached" });
   assert.equal(await p.locator("[data-index]").count(), 2);
-  assert.equal(await p.locator('[data-index="0"] span').textContent(), "");
+  assert.equal(await firstCase.locator("span").textContent(), "Hot dog");
   assert.equal(await p.locator('[data-suite="name"]').inputValue(), "");
   assert.equal(await p.locator('[data-suite="model"]').inputValue(), "");
   // Shared modal dismissal: trap focus, preserve inside gestures, restore the trigger.
@@ -2820,6 +2969,17 @@ try {
     await p.locator("#add").evaluate((el) => el === document.activeElement),
     true,
   );
+  await checkRunProgress(p, call, () => {
+    const gate = Promise.withResolvers();
+    holdAfter = requests.length + 1;
+    responseGate = gate.promise;
+    return () => {
+      gate.resolve();
+      responseGate = null;
+      holdAfter = 0;
+    };
+  });
+  await checkWorkbenchRaces(p, call, url, originalId, requests);
   assert.deepEqual(errors, []);
   console.log(
     "Native WebMCP + browser checks passed: 20 registered tools, create/edit cases, revision conflicts, unsaved-draft protection/navigation, run/trace/export, history deep links/reload, home search, UI creation, delayed-save/agent-read reconciliation, draft saves, desktop/mobile overflow. Simulated provider, isolated DB.",

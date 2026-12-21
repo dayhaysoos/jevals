@@ -70,6 +70,30 @@ function fixture(t: TestContext) {
   };
 }
 
+test("Run admission rejects changed and invalid revisions before recording or sending anything", async (t) => {
+  const { store, executor, requests, a } = fixture(t);
+  const updated = store.update(
+    a.id,
+    { ...a.suite, model: "changed-model" },
+    a.revision,
+  );
+  assert.throws(
+    () => executor.start({ evaluationId: a.id, revision: a.revision }),
+    { status: 409 },
+  );
+  assert.throws(() => executor.start({ evaluationId: a.id, revision: 0 }), {
+    status: 400,
+  });
+  assert.equal(store.runs(a.id).length, 0);
+  assert.equal(requests.length, 0);
+  const accepted = executor.start({
+    evaluationId: a.id,
+    revision: updated.revision,
+  });
+  await accepted.finished;
+  assert.equal(requests[0].model, updated.suite.model);
+});
+
 test("run admission snapshots saved definitions, batches questions and permits parallel Jevals only", async (t) => {
   const f = fixture(t);
   let release!: () => void;

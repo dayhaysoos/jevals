@@ -1,3 +1,5 @@
+import { predictsYes } from "./noul-decision.js";
+import { runResources } from "./run-resources.js";
 import { rankRuns } from "./run-ranking.js";
 import type {
   Suite,
@@ -82,6 +84,34 @@ function usable(q: Question, answer: Answer | undefined): boolean {
       : answer.type === "score" && scoreValid(q, answer);
 }
 
+/** Review saved answers without inventing a request or regrading old Runs.
+ * Only a request that has not returned can still be pending. */
+export function unreceivedAnswer(
+  status: RunView["status"] | "partial",
+): "pending" | "unavailable" {
+  return status === "running" ? "pending" : "unavailable";
+}
+
+export type CaseAnswer =
+  | { status: "pending"; answer: undefined }
+  | { status: "unavailable"; answer: undefined }
+  | { status: "failed"; answer: Answer | undefined }
+  | { status: "usable"; answer: Answer };
+
+export function caseAnswer(
+  run: RunView,
+  caseId: string,
+  questionId: string,
+): CaseAnswer {
+  const row = run.results.find((result) => result.case.id === caseId);
+  const answer = row?.answers[questionId];
+  if (!row) return { status: unreceivedAnswer(run.status), answer: undefined };
+  // A request error may belong to another Primitive in this batch.
+  if (!answer || answer.error || answer.correct === null)
+    return { status: "failed", answer };
+  return { status: "usable", answer };
+}
+
 /** Selected answers never replace the owning request trace or its error. */
 export function questionResults(run: RunView, questionId?: string) {
   const question =
@@ -102,10 +132,22 @@ export function questionResults(run: RunView, questionId?: string) {
 
 /** Question correctness is scoped; resources cover each provider request once. */
 export function metrics(run: RunView, questionId?: string) {
+  return measuredAnswers(run, questionId).values;
+}
+
+/** Keep comparison evidence tied to the exact rows used in the averages.
+ * Case identities stay out of summaries and exported metrics. */
+export function metricEvidence(run: RunView, questionId: string) {
+  const { values, done } = measuredAnswers(run, questionId);
+  return { values, caseIds: new Set(done.map((row) => row.case.id)) };
+}
+
+function measuredAnswers(run: RunView, questionId?: string) {
   const q =
     questionId === undefined
       ? run.suite.questions[0]
       : run.suite.questions.find((q) => q.id === questionId);
+  const { inputTokens, outputTokens, cost, latencyMs } = runResources(run);
   const rows = questionResults(run, questionId);
   const done = q ? rows.filter((r) => usable(q, r.answer)) : [];
   const correct = done.filter((r) => r.answer!.correct).length;
@@ -145,7 +187,7 @@ export function metrics(run: RunView, questionId?: string) {
       entry.count++;
       confusion.set(key, entry);
     }
-  return {
+  const values = {
     type: q?.type ?? null,
     correct,
     total: run.suite.cases.length,
@@ -172,7 +214,7 @@ export function metrics(run: RunView, questionId?: string) {
             (r) =>
               r.expected?.value === false &&
               r.answer?.type === "noul" &&
-              r.answer.probability! >= q.threshold,
+              predictsYes(r.answer.probability!, q.threshold),
           ).length
         : null,
     falseNegative:
@@ -181,17 +223,16 @@ export function metrics(run: RunView, questionId?: string) {
             (r) =>
               r.expected?.value === true &&
               r.answer?.type === "noul" &&
-              r.answer.probability! < q.threshold,
+              !predictsYes(r.answer.probability!, q.threshold),
           ).length
         : null,
     confusion: [...confusion.values()],
-    inputTokens: run.results.reduce((s, r) => s + (r.inputTokens ?? 0), 0),
-    outputTokens: run.results.reduce((s, r) => s + (r.outputTokens ?? 0), 0),
-    cost: run.results.some((r) => r.cost === null)
-      ? null
-      : run.results.reduce((s, r) => s + r.cost!, 0),
-    latencyMs: run.results.reduce((s, r) => s + r.latencyMs, 0),
+    inputTokens,
+    outputTokens,
+    cost,
+    latencyMs,
   };
+  return { values, done };
 }
 export function questionMetrics(run: RunView) {
   return Object.fromEntries(
@@ -467,7 +508,7 @@ export function decodeAnswers(
             probability: valid ? p : null,
             correct:
               valid && typeof expected === "boolean"
-                ? p >= q.threshold === expected
+                ? predictsYes(p, q.threshold) === expected
                 : null,
             error: !valid
               ? "Jev returned a missing or invalid probability."

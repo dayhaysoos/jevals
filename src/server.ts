@@ -286,6 +286,7 @@ export async function startWorkbench(
       try {
         const accepted = executor!.start({
           evaluationId: req.body.evaluationId,
+          revision: req.body.evaluationId ? req.body.revision : undefined,
           suite: req.body.evaluationId ? undefined : decodeSuite(req.body),
         });
         // Accepted runs continue independently of the HTTP connection or tool cancellation.

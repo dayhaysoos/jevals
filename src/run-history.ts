@@ -6,6 +6,18 @@ export interface RunHistoryChange {
   labels: string[];
 }
 
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== "object" || Object.isFrozen(value))
+    return value;
+  for (const child of Object.values(value)) deepFreeze(child);
+  return Object.freeze(value);
+}
+
+/** Copy on publication so neither readers nor adapters can mutate shared Run data. */
+export function immutableHistorySnapshot<T>(value: T): T {
+  return deepFreeze(structuredClone(value));
+}
+
 /** Canonical chronological order for every run-history surface. */
 export function orderedRunSummaries(runs: RunSummary[]) {
   return [...runs].sort(

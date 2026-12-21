@@ -1,6 +1,11 @@
-import { orderedRunSummaries } from "./run-history.js";
+import { RunHistoryGrid } from "./run-history-grid.js";
+import {
+  immutableHistorySnapshot,
+  orderedRunSummaries,
+} from "./run-history.js";
 import { previousComparableRun } from "./run-comparison.js";
 import type {
+  EvaluationSummary,
   NoulQualityHistory,
   RunHistoryPage,
   RunSummary,
@@ -32,6 +37,7 @@ export interface RunHistorySeed {
   cursor: number | null;
   run: RunView | null;
   selectedQuestionId?: string | null;
+  resumeSelection?: boolean;
 }
 
 export type RunHistoryFailureTarget =
@@ -46,7 +52,7 @@ export interface RunHistoryFailure {
 export type BaselineState =
   | { status: "idle" | "pending-history" | "loading" | "none" }
   | { status: "ready"; run: RunView }
-  | { status: "error"; failure: RunHistoryFailure };
+  | { status: "error"; runId: string; failure: RunHistoryFailure };
 
 export type NoulQualityState =
   | { status: "idle" | "loading" }
@@ -72,10 +78,22 @@ export interface RunHistorySnapshot {
   failures: RunHistoryFailure[];
 }
 
-export type RunHistoryIntent =
-  | { type: "select-question"; questionId: string }
-  | { type: "select-run"; runId: string }
+export type RunSelection =
+  | { type: "select-run"; runId: string; view?: "run" }
   | { type: "select-case"; runId: string; caseId: string }
+  | {
+      type: "inspect-answer";
+      runId: string;
+      questionId: string;
+      caseId: string;
+    };
+
+export type RunHistoryIntent =
+  | RunSelection
+  | { type: "show-grid"; visible: boolean }
+  | { type: "page-grid"; direction: -1 | 1 }
+  | { type: "open-trace"; runId: string; questionId: string; caseId: string }
+  | { type: "select-question"; questionId: string }
   | { type: "retry"; target: RunHistoryFailureTarget }
   | { type: "refresh" }
   | { type: "suspend" }
@@ -84,6 +102,8 @@ export type RunHistoryIntent =
 export interface RunHistoryTransition {
   status: "committed" | "ignored" | "failed";
   snapshot: RunHistorySnapshot;
+  /** Only an explicit Run selection, including its retry, commits navigation. */
+  selection?: RunSelection;
 }
 
 const failure = (
@@ -94,16 +114,6 @@ const failure = (
   detail: error instanceof Error ? error.message : String(error),
   retryable: true,
 });
-
-function deepFreeze<T>(value: T): T {
-  if (!value || typeof value !== "object" || Object.isFrozen(value))
-    return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
-}
-
-const publish = (snapshot: RunHistorySnapshot) =>
-  deepFreeze(structuredClone(snapshot));
 
 /** Owns Run-history selection and async lifecycle; DOM, URLs and motion stay outside. */
 export class RunHistoryWorkflow {
@@ -120,29 +130,69 @@ export class RunHistoryWorkflow {
     noulQuality: { status: "idle" },
     failures: [],
   };
-  private published = publish(this.state);
+  private published = immutableHistorySnapshot(this.state);
   private listeners = new Set<(snapshot: RunHistorySnapshot) => void>();
   private generation = 0;
+  private suspended = false;
   private expandedHistory = false;
-  private failedRunId: string | null = null;
+  private failedSelection: RunSelection | null = null;
   private refreshFailures = new Set<RunHistoryFailureTarget>();
   private controllers = new Map<
     RunHistoryFailureTarget | "refresh",
     AbortController
   >();
 
-  constructor(private readonly reads: RunHistoryReadAdapter) {}
+  private readonly historyGrid: RunHistoryGrid;
+  get grid(): Pick<RunHistoryGrid, "snapshot" | "show" | "move" | "retry"> {
+    return this.historyGrid;
+  }
+
+  constructor(private readonly reads: RunHistoryReadAdapter) {
+    this.historyGrid = new RunHistoryGrid(
+      reads,
+      () => this.notify(),
+      () => {
+        void this.send({ type: "retry", target: "baseline" });
+      },
+    );
+  }
+
+  /** Reserve the potential column during pagination, but only compare
+   * after all summaries are available. */
+  private baselineId(state: RunHistorySnapshot) {
+    return state.run && state.historyStatus !== "error"
+      ? previousComparableRun(state.runs, state.run.id)?.id
+      : undefined;
+  }
+
+  private baselineAfterRefresh(next: RunHistorySnapshot): BaselineState {
+    if (next.historyStatus !== "ready") return { status: "pending-history" };
+    const previous = next.baseline;
+    // A poll for Run progress must not implicitly retry a failed comparison.
+    if (previous.status === "error" && previous.runId === this.baselineId(next))
+      return previous;
+    return { status: "idle" };
+  }
 
   open(seed: RunHistorySeed) {
     this.abortAll();
+    this.suspended = false;
     const generation = ++this.generation;
     this.expandedHistory = false;
-    this.failedRunId = null;
+    this.failedSelection = null;
     this.refreshFailures.clear();
+    // A direct Run link defaults to its first Primitive. In-app returns
+    // can resume a selection only within the same Jeval.
+    const resume =
+      seed.resumeSelection && this.state.evaluationId === seed.evaluationId;
     const selectedQuestionId = this.validQuestionId(
       seed.run,
-      seed.selectedQuestionId ?? "",
+      seed.selectedQuestionId ?? (resume ? this.state.selectedQuestionId : ""),
     );
+    const resumeCase =
+      this.state.evaluationId === seed.evaluationId &&
+      this.state.run?.id === seed.run?.id &&
+      this.state.selectedQuestionId === selectedQuestionId;
     this.state = {
       evaluationId: seed.evaluationId,
       runs: orderedRunSummaries(seed.runs),
@@ -151,7 +201,7 @@ export class RunHistoryWorkflow {
       run: seed.run,
       pendingRunId: null,
       selectedQuestionId,
-      selectedCase: null,
+      selectedCase: resumeCase ? this.state.selectedCase : null,
       baseline:
         seed.cursor === null
           ? { status: "idle" }
@@ -171,6 +221,27 @@ export class RunHistoryWorkflow {
     return this.published;
   }
 
+  /** Suspended snapshots preserve selection but no longer receive progress. */
+  get runningEvaluationId() {
+    const { evaluationId, run, runs } = this.state;
+    if (this.suspended || !evaluationId) return null;
+    return run?.status === "running" ||
+      runs.some((row) => row.status === "running")
+      ? evaluationId
+      : null;
+  }
+
+  /** Another Jeval can keep sidebar polling active. A completed Run is
+   * immutable, but its detail can still lag the status in the list. */
+  needsRefresh(list: readonly EvaluationSummary[]) {
+    const { evaluationId, runs } = this.state;
+    if (this.suspended || !evaluationId) return false;
+    if (this.runningEvaluationId) return true;
+    const latest = list.find((row) => row.id === evaluationId)?.latestRun;
+    const known = runs.at(-1);
+    return latest?.id !== known?.id || latest?.status !== known?.status;
+  }
+
   subscribe(listener: (snapshot: RunHistorySnapshot) => void) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -184,17 +255,32 @@ export class RunHistoryWorkflow {
       case "suspend":
         this.suspend();
         return this.result("committed");
+      case "show-grid":
+      case "page-grid":
+        // A later view choice supersedes an in-flight selection. An
+        // already failed header click still owns its explicit Retry.
+        if (this.state.pendingRunId && this.keepDisplayedRun()) this.emit();
+        if (intent.type === "show-grid") this.historyGrid.show(intent.visible);
+        else this.historyGrid.move(intent.direction);
+        return this.result("committed");
       case "select-question":
         return this.selectQuestion(intent.questionId);
+      case "open-trace":
+        if (
+          this.state.run?.id !== intent.runId ||
+          this.state.selectedQuestionId !== intent.questionId ||
+          !this.state.run.suite.cases.some((c) => c.id === intent.caseId)
+        )
+          return this.result("ignored");
+        if (this.keepDisplayedRun()) this.emit();
+        return this.result("committed");
       case "select-run":
-        return this.selectRun(intent.runId, null);
+      case "inspect-answer":
+        return this.selectRun(intent);
       case "select-case":
         return intent.runId === this.state.run?.id
           ? this.selectCurrentCase(intent.runId, intent.caseId)
-          : this.selectRun(intent.runId, {
-              runId: intent.runId,
-              caseId: intent.caseId,
-            });
+          : this.selectRun(intent);
       case "retry":
         return this.retry(intent.target);
       case "refresh":
@@ -210,7 +296,7 @@ export class RunHistoryWorkflow {
     this.abortAll();
     this.generation++;
     this.expandedHistory = false;
-    this.failedRunId = null;
+    this.failedSelection = null;
     this.refreshFailures.clear();
     this.state = {
       evaluationId: null,
@@ -230,8 +316,9 @@ export class RunHistoryWorkflow {
 
   private suspend() {
     this.abortAll();
+    this.suspended = true;
     this.generation++;
-    this.failedRunId = null;
+    this.failedSelection = null;
     this.refreshFailures.clear();
     this.state = {
       ...this.state,
@@ -252,10 +339,27 @@ export class RunHistoryWorkflow {
     this.emit();
   }
 
+  /** A choice on the displayed Run also supersedes a pending Run read. */
+  private keepDisplayedRun() {
+    this.cancel("run");
+    if (!this.state.pendingRunId && !this.failedSelection) return false;
+    this.failedSelection = null;
+    this.state = {
+      ...this.state,
+      pendingRunId: null,
+      failures: this.withoutFailure("run"),
+    };
+    return true;
+  }
+
   private selectQuestion(questionId: string) {
     const valid = this.validQuestionId(this.state.run, questionId);
-    if (!valid || valid === this.state.selectedQuestionId)
-      return this.result(valid ? "committed" : "ignored");
+    if (!valid) return this.result("ignored");
+    const cancelled = this.keepDisplayedRun();
+    if (valid === this.state.selectedQuestionId) {
+      if (cancelled) this.emit();
+      return this.result("committed");
+    }
     this.cancel("noul-quality");
     this.state = {
       ...this.state,
@@ -270,6 +374,7 @@ export class RunHistoryWorkflow {
   }
 
   private selectCurrentCase(runId: string, caseId: string) {
+    this.keepDisplayedRun();
     this.state = {
       ...this.state,
       selectedCase: { runId, caseId },
@@ -279,16 +384,16 @@ export class RunHistoryWorkflow {
   }
 
   private async selectRun(
-    runId: string,
-    selectedCase: SelectedHistoryCase | null,
+    selection: RunSelection,
   ): Promise<RunHistoryTransition> {
+    const { runId } = selection;
     const evaluationId = this.state.evaluationId;
     if (!evaluationId) return this.result("ignored");
     this.cancel("refresh");
     this.cancel("run");
     const controller = this.controller("run");
     const generation = this.generation;
-    this.failedRunId = null;
+    this.failedSelection = null;
     this.refreshFailures.delete("run");
     this.state = {
       ...this.state,
@@ -308,8 +413,16 @@ export class RunHistoryWorkflow {
       const nextDataset = this.summary(run.id)?.datasetKey;
       const selectedQuestionId = this.validQuestionId(
         run,
-        this.state.selectedQuestionId,
+        selection.type === "inspect-answer"
+          ? selection.questionId
+          : this.state.selectedQuestionId,
       );
+      const selectedCase =
+        (selection.type === "select-case" && previousDataset === nextDataset) ||
+        (selection.type === "inspect-answer" &&
+          selectedQuestionId === selection.questionId)
+          ? { runId, caseId: selection.caseId }
+          : null;
       const preserveNoulQuality =
         previousDataset === nextDataset &&
         selectedQuestionId === this.state.selectedQuestionId &&
@@ -321,7 +434,7 @@ export class RunHistoryWorkflow {
         run,
         pendingRunId: null,
         selectedQuestionId,
-        selectedCase: previousDataset === nextDataset ? selectedCase : null,
+        selectedCase,
         baseline:
           this.state.historyStatus === "ready"
             ? { status: "idle" }
@@ -335,12 +448,12 @@ export class RunHistoryWorkflow {
         void this.loadBaseline(generation);
         if (!preserveNoulQuality) void this.loadNoulQuality(generation);
       }
-      return this.result("committed");
+      return { ...this.result("committed"), selection };
     } catch (error) {
       if (!this.current(generation, evaluationId) || controller.signal.aborted)
         return this.result("ignored");
       const problem = failure("run", error);
-      this.failedRunId = runId;
+      this.failedSelection = selection;
       this.state = {
         ...this.state,
         pendingRunId: null,
@@ -367,11 +480,11 @@ export class RunHistoryWorkflow {
           : this.result("failed");
       case "run":
         if (this.refreshFailures.has("run")) return this.refresh();
-        return this.failedRunId
-          ? this.selectRun(this.failedRunId, null)
+        return this.failedSelection
+          ? this.selectRun(this.failedSelection)
           : this.result("ignored");
       case "baseline":
-        return (await this.loadBaseline(this.generation))
+        return (await this.loadBaseline(this.generation, true))
           ? this.result("committed")
           : this.result("failed");
       case "noul-quality":
@@ -455,12 +568,13 @@ export class RunHistoryWorkflow {
     ]);
   }
 
-  private async loadBaseline(generation: number) {
+  private async loadBaseline(generation: number, retry = false) {
+    if (!retry && this.state.baseline.status === "error") return false;
     const evaluationId = this.state.evaluationId;
     const selectedRun = this.state.run;
     if (!evaluationId || !selectedRun || this.state.historyStatus !== "ready")
       return false;
-    const baseline = previousComparableRun(this.state.runs, selectedRun.id);
+    const baseline = this.baselineId(this.state);
     this.cancel("baseline");
     if (!baseline) {
       this.state = {
@@ -482,7 +596,7 @@ export class RunHistoryWorkflow {
     try {
       const run = await this.reads.runView(
         evaluationId,
-        baseline.id,
+        baseline,
         controller.signal,
       );
       if (
@@ -500,7 +614,7 @@ export class RunHistoryWorkflow {
       const problem = failure("baseline", error);
       this.state = {
         ...this.state,
-        baseline: { status: "error", failure: problem },
+        baseline: { status: "error", runId: baseline, failure: problem },
         failures: this.withFailure(problem),
       };
       this.emit();
@@ -568,6 +682,54 @@ export class RunHistoryWorkflow {
     }
   }
 
+  private refreshBaseline(next: RunHistorySnapshot) {
+    const previous = this.state;
+    const id = this.baselineId(next);
+    if (
+      next.historyStatus !== "ready" ||
+      previous.historyStatus !== "ready" ||
+      next.run?.id !== previous.run?.id ||
+      id !== this.baselineId(previous)
+    )
+      return true;
+    if (!id || previous.baseline.status === "error") return false;
+    // Leave a slow read alone until it finishes or the Run completes.
+    const status = next.runs.find((row) => row.id === id)?.status;
+    if (status !== this.summary(id)?.status) return true;
+    return (
+      previous.baseline.status === "ready" &&
+      previous.baseline.run.status === "running"
+    );
+  }
+
+  private refreshQuality(next: RunHistorySnapshot) {
+    const previous = this.state;
+    if (
+      next.run?.id !== previous.run?.id ||
+      next.selectedQuestionId !== previous.selectedQuestionId ||
+      next.historyStatus !== previous.historyStatus
+    )
+      return true;
+    // Noul history spans all matching Runs. New and finished Runs must
+    // invalidate in-flight reads. Repeated progress ticks can wait for one.
+    const dataset = next.run?.datasetKey;
+    const before = previous.runs.filter((row) => row.datasetKey === dataset);
+    const after = next.runs.filter((row) => row.datasetKey === dataset);
+    if (
+      before.length !== after.length ||
+      after.some(
+        (row, i) => row.id !== before[i].id || row.status !== before[i].status,
+      ) ||
+      previous.run?.status !== next.run?.status
+    )
+      return true;
+    return (
+      previous.noulQuality.status !== "loading" &&
+      (next.run?.status === "running" ||
+        after.some((row) => row.status === "running"))
+    );
+  }
+
   private async refresh(): Promise<RunHistoryTransition> {
     const evaluationId = this.state.evaluationId;
     if (!evaluationId || this.state.pendingRunId) return this.result("ignored");
@@ -600,9 +762,11 @@ export class RunHistoryWorkflow {
       return this.result("ignored");
 
     let next = this.state;
-    let historyReady = false;
-    let evidenceChanged = false;
-    let failed = false;
+    let refreshed = false;
+    // A failed poll still reports failure when the visible Retry belongs
+    // to a different Run selection.
+    const failed =
+      pageResult.status === "rejected" || runResult.status === "rejected";
     if (pageResult.status === "fulfilled") {
       const page = pageResult.value;
       const previous = new Set(next.runs.map((item) => item.id));
@@ -626,8 +790,7 @@ export class RunHistoryWorkflow {
         failures: this.withoutFailure("history", next.failures),
       };
       this.expandedHistory = preserveExpanded;
-      historyReady = next.historyStatus === "ready";
-      evidenceChanged = true;
+      refreshed = true;
     } else {
       const problem = failure("history", pageResult.reason);
       next = {
@@ -635,7 +798,6 @@ export class RunHistoryWorkflow {
         historyStatus: "error",
         failures: this.withFailure(problem, next.failures),
       };
-      failed = true;
       this.refreshFailures.add("history");
     }
 
@@ -649,38 +811,39 @@ export class RunHistoryWorkflow {
             run,
             next.selectedQuestionId,
           ),
-          failures: this.withoutFailure("run", next.failures),
+          failures: this.failedSelection
+            ? next.failures
+            : this.withoutFailure("run", next.failures),
         };
-        evidenceChanged = true;
+        refreshed = true;
       }
-    } else {
+    } else if (!this.failedSelection) {
       const problem = failure("run", runResult.reason);
       next = {
         ...next,
         failures: this.withFailure(problem, next.failures),
       };
-      failed = true;
       this.refreshFailures.add("run");
     }
 
-    if (evidenceChanged) {
+    const baselineChanged = refreshed && this.refreshBaseline(next);
+    const qualityChanged = refreshed && this.refreshQuality(next);
+    if (baselineChanged) {
       this.cancel("baseline");
+      next = { ...next, baseline: this.baselineAfterRefresh(next) };
+    }
+    if (qualityChanged) {
       this.cancel("noul-quality");
-      next = {
-        ...next,
-        baseline: historyReady
-          ? { status: "idle" }
-          : { status: "pending-history" },
-        noulQuality: { status: "idle" },
-      };
+      next = { ...next, noulQuality: { status: "idle" } };
     }
     this.state = next;
     this.emit();
     if (this.state.cursor !== null && this.state.historyStatus !== "error")
       void this.completeHistory(generation);
-    else if (this.state.historyStatus === "ready")
-      void this.loadSelectionEvidence(generation);
-    else if (evidenceChanged) void this.loadNoulQuality(generation);
+    else {
+      if (baselineChanged) void this.loadBaseline(generation);
+      if (qualityChanged) void this.loadNoulQuality(generation);
+    }
     return this.result(failed ? "failed" : "committed");
   }
 
@@ -713,6 +876,7 @@ export class RunHistoryWorkflow {
   }
 
   private abortAll() {
+    this.historyGrid.stop();
     for (const controller of this.controllers.values()) controller.abort();
     this.controllers.clear();
   }
@@ -735,7 +899,16 @@ export class RunHistoryWorkflow {
   }
 
   private emit() {
-    this.published = publish(this.state);
+    this.published = immutableHistorySnapshot(this.state);
+    this.historyGrid.sync(
+      this.published,
+      this.suspended,
+      this.baselineId(this.published),
+    );
+    this.notify();
+  }
+
+  private notify() {
     for (const listener of this.listeners) listener(this.published);
   }
 }

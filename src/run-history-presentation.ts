@@ -1,3 +1,5 @@
+import { runResources, type RunResources } from "./run-resources.js";
+import { primitiveMetrics } from "./primitive-metrics.js";
 import { rankRuns } from "./run-ranking.js";
 import { orderedRunSummaries, runHistoryChanges } from "./run-history.js";
 import type { Question, RunSummary } from "./types.js";
@@ -7,7 +9,7 @@ export interface RunHistoryQuestion {
   id: string;
   name: string;
   type: Question["type"];
-  metricLabel: "accuracy" | "pass rate";
+  metricLabel: ReturnType<typeof primitiveMetrics>["primaryLabel"];
   laneLabel: string;
 }
 
@@ -35,16 +37,22 @@ export interface RunHistoryTableRow {
   changes: string[];
   bestQuestions: string[];
   questionValues: Record<string, number | null>;
-  resources: {
-    cost: number | null;
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-    latencyMs: number;
-  };
+  resources: RunResources;
+}
+
+/** Count all loaded Runs in this Jeval before filtering or paging. */
+export function numberRuns(chronological: RunSummary[], complete = true) {
+  const labels = new Map(
+    chronological.map((run, i) => [
+      run.id,
+      String(i + 1) + (complete ? "" : "*"),
+    ]),
+  );
+  return (id: string) => labels.get(id) ?? "…";
 }
 
 export interface RunHistoryPresentation {
+  numberFor: ReturnType<typeof numberRuns>;
   runs: RunSummary[];
   questions: RunHistoryQuestion[];
   overview: {
@@ -87,7 +95,7 @@ function questionsFor(runs: RunSummary[]): RunHistoryQuestion[] {
   for (const run of runs)
     for (const question of run.questions) {
       const key = `${question.id}:${question.type}`;
-      const metricLabel = question.type === "score" ? "pass rate" : "accuracy";
+      const { primaryLabel: metricLabel } = primitiveMetrics(question.type);
       questions.set(key, {
         ...question,
         key,
@@ -135,6 +143,7 @@ function qualityRows(
   questions: RunHistoryQuestion[],
   segments: Record<string, string>,
   best: Set<string>,
+  numberFor: ReturnType<typeof numberRuns>,
 ) {
   const rows: RunHistoryQualityRow[] = [];
   for (const question of questions) {
@@ -146,7 +155,10 @@ function qualityRows(
           candidate.id === question.id && candidate.type === question.type,
       );
       if (!matchesType) return;
-      const value = run.questionMetrics[question.id]?.accuracy;
+      const value = primitiveMetrics(
+        question.type,
+        run.questionMetrics[question.id],
+      ).primary;
       if (value === null || value === undefined) return;
       if (previousMatchingIndex !== index - 1) epoch++;
       previousMatchingIndex = index;
@@ -159,7 +171,7 @@ function qualityRows(
         segment: `${question.key}:${segments[run.id]}:${epoch}`,
         best: best.has(`${question.key}:${run.id}`),
         partial: run.outcome !== "complete",
-        label: `${question.name}: ${Math.round(value * 100)}% · run ${index + 1} · ${new Date(run.createdAt).toLocaleString()} · ${run.outcome}`,
+        label: `${question.name}: ${Math.round(value * 100)}% · run ${numberFor(run.id)} · ${new Date(run.createdAt).toLocaleString()} · ${run.outcome}`,
       });
     });
   }
@@ -182,13 +194,18 @@ function laneView(
 /** Shared semantic facts for the Plot and HTML Run-history adapters. */
 export function prepareRunHistory(
   input: RunSummary[],
-  options: { selectedQuestionId?: string; showBest: boolean },
+  options: {
+    selectedQuestionId?: string;
+    showBest: boolean;
+    complete?: boolean;
+  },
 ): RunHistoryPresentation {
   const runs = orderedRunSummaries(input);
   const questions = questionsFor(runs);
   const segments = datasetSegments(runs);
   const best = winners(runs, questions, options.showBest);
-  const rows = qualityRows(runs, questions, segments, best);
+  const numberFor = numberRuns(runs, options.complete);
+  const rows = qualityRows(runs, questions, segments, best, numberFor);
   const changes = runs.map((run, index) =>
     index === 0 ? null : runHistoryChanges(runs[index - 1], run),
   );
@@ -225,21 +242,17 @@ export function prepareRunHistory(
           (candidate) =>
             candidate.id === question.id && candidate.type === question.type,
         )
-          ? (run.questionMetrics[question.id]?.accuracy ?? null)
+          ? primitiveMetrics(question.type, run.questionMetrics[question.id])
+              .primary
           : null,
       ]),
     ),
-    resources: {
-      cost: run.metrics.cost,
-      inputTokens: run.metrics.inputTokens,
-      outputTokens: run.metrics.outputTokens,
-      totalTokens: run.metrics.inputTokens + run.metrics.outputTokens,
-      latencyMs: run.metrics.latencyMs,
-    },
+    resources: runResources(run),
   }));
   return {
     runs,
     questions,
+    numberFor,
     overview: laneView(rows, questions),
     selected: laneView(
       rows.filter((row) => selectedKeys.has(row.lane)),
@@ -252,7 +265,7 @@ export function prepareRunHistory(
       runId: run.id,
       index: index + 1,
       value: 0,
-      label: `Run ${index + 1} · ${run.outcome} · ${new Date(run.createdAt).toLocaleString()}`,
+      label: `Run ${numberFor(run.id)} · ${run.outcome} · ${new Date(run.createdAt).toLocaleString()}`,
     })),
     tableRows,
     showBest: options.showBest,

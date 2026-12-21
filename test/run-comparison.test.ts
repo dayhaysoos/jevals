@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { tokenAmount, measuredResource } from "../src/run-resources.js";
 import { compareRuns, previousComparableRun } from "../src/run-comparison.js";
 import {
   fingerprintDefinitionChanges,
@@ -123,6 +124,93 @@ test("mixed comparisons use correctness for Noul and absolute error for Score", 
   );
   assert.equal(result.metrics[0].primaryDelta, 0);
   assert.equal(result.resources!.delta.totalTokens, 0);
+});
+
+test("error changes require the same usable Cases for each Primitive", () => {
+  const before = view("1", {
+    one: { refund: noul(0.25, false), severity: score(1.6, true) },
+    two: { severity: score(1.6, false) },
+  });
+  const after = structuredClone(before);
+  after.results.reverse();
+  after.results[0].answers.refund = noul(0.5, false);
+  delete after.results[1].answers.refund;
+  const disjoint = compareRuns(before, after);
+  const [refund, severity] = disjoint.metrics;
+  assert.equal(refund.secondaryBefore, 0.5625);
+  assert.equal(refund.secondaryAfter, 0.25);
+  assert.equal(refund.secondaryDelta, null);
+  assert.equal(severity.secondaryDelta, 0);
+  assert.deepEqual(
+    disjoint.cases.slice(0, 2).map((c) => c.transition),
+    ["newly-errored", "recovered"],
+  );
+
+  after.results[1].answers.refund = noul(0.75, true);
+  assert.equal(compareRuns(before, after).metrics[0].secondaryDelta, null);
+  assert.equal(compareRuns(after, before).metrics[0].secondaryDelta, null);
+  delete after.results[0].answers.refund;
+  const matched = compareRuns(before, after).metrics[0];
+  assert.equal(matched.primaryDelta, null);
+  assert.equal(matched.secondaryDelta, -0.5);
+});
+
+test("an interrupted Run has no cost or latency change until every request is recorded", () => {
+  const before = view("1", { one: {}, two: {} });
+  const after = structuredClone(before);
+  const requests = after.results.splice(0);
+  for (const status of ["failed", "running"] as const) {
+    after.status = status;
+    for (const row of requests) {
+      const { delta, after: usage } = compareRuns(before, after).resources!;
+      for (const key of ["cost", "latencyMs"] as const) {
+        assert.equal(delta[key], null);
+        assert.equal(measuredResource(usage, key), null);
+        assert.equal(compareRuns(after, before).resources!.delta[key], null);
+      }
+      after.results.push({ ...row, cost: 0, latencyMs: 0 });
+    }
+    const measured = compareRuns(before, after).resources!;
+    assert.equal(measured.delta.cost, -0.02);
+    assert.equal(measured.delta.latencyMs, -201);
+    after.results = [];
+  }
+});
+
+test("only measured request usage can change against the baseline", () => {
+  const before = view("1", { one: {}, two: {} });
+  const after = structuredClone(before);
+  after.id = "2";
+  after.status = "failed";
+  const request = after.results[1];
+  request.error = "Invalid answer";
+  request.inputTokens = 0;
+  request.outputTokens = 0;
+  const compare = () => compareRuns(before, after).resources!;
+  assert.equal(compare().delta.totalTokens, -12);
+  request.outputTokens = null;
+  assert.equal(compare().delta.inputTokens, -10);
+  assert.equal(compare().delta.outputTokens, null);
+  assert.equal(compare().delta.totalTokens, null);
+  assert.equal(measuredResource(compare().after, "totalTokens"), null);
+  request.inputTokens = null;
+  request.cost = null;
+  const partial = compare();
+  assert.equal(partial.after.totalTokens, 12);
+  assert.equal(
+    tokenAmount(partial.after, "totalTokens"),
+    "12 reported (1 of 2 cases measured)",
+  );
+  assert.equal(partial.delta.cost, null);
+  assert.equal(partial.delta.latencyMs, 0);
+  assert.equal(compareRuns(after, before).resources!.delta.inputTokens, null);
+  after.results[0].inputTokens = null;
+  assert.equal(tokenAmount(compare().after, "inputTokens"), "Unavailable");
+  after.results[0].inputTokens = 0;
+  assert.match(tokenAmount(compare().after, "inputTokens"), /^0 reported/);
+  after.results.pop();
+  after.status = "running";
+  assert.equal(compare().delta.outputTokens, null);
 });
 
 test("new and primitive-changed questions keep selected metrics without deltas", () => {
@@ -291,6 +379,33 @@ test("summary annotations distinguish option labels, descriptions, and rubrics",
     "Department: option descriptions changed",
     "Severity: rubric changed",
   ]);
+});
+
+test("a pending request has no quality transition until the Case arrives", () => {
+  const answers = {
+    one: { refund: noul(0.9, true), severity: score(2, true) },
+    two: { refund: noul(0.1, true), severity: score(0, true) },
+  };
+  const before = view("1", answers);
+  const current = view("2", answers, { status: "running" });
+  const late = current.results.pop()!;
+  const changes = () =>
+    compareRuns(before, current)
+      .cases.filter((c) => c.caseId === "two")
+      .map((c) => c.transition);
+  assert.deepEqual(changes(), ["pending", "pending"]);
+  current.status = "failed";
+  assert.deepEqual(changes(), ["unavailable", "unavailable"]);
+  current.status = "running";
+  current.results.push({
+    ...late,
+    error: "Partial request",
+    answers: { severity: answers.two.severity },
+  });
+  assert.deepEqual(changes(), ["newly-errored", "unchanged"]);
+  current.results[1] = late;
+  current.status = "complete";
+  assert.deepEqual(changes(), ["unchanged", "unchanged"]);
 });
 
 test("errors remain distinct from quality transitions", () => {

@@ -1,6 +1,33 @@
 import type { Suite, Question } from "./types.js";
 import { validateSuite } from "./questions.js";
 
+/** Wording and threshold edits can coexist with independent Case edits.
+ * Changes to the meaning of an expected answer need a joint review. */
+export function sameAnswerStructure(left: Question[], right: Question[]) {
+  if (left.length !== right.length) return false;
+  return left.every((before) => {
+    const after = right.find((q) => q.id === before.id);
+    if (!after || before.type !== after.type) return false;
+    if (before.type === "choice" && after.type === "choice")
+      return (
+        JSON.stringify(Object.keys(before.criteria).sort()) ===
+        JSON.stringify(Object.keys(after.criteria).sort())
+      );
+    return !scoreStructureChanged(before, after);
+  });
+}
+
+function scoreStructureChanged(before: Question, after: Question) {
+  return (
+    before.type === "score" &&
+    after.type === "score" &&
+    (before.criteria.length !== after.criteria.length ||
+      (JSON.stringify(before.criteria) !== JSON.stringify(after.criteria) &&
+        JSON.stringify([...before.criteria].sort()) ===
+          JSON.stringify([...after.criteria].sort())))
+  );
+}
+
 /** Shared authoring transaction: either primitive edits and answer invalidation commit together,
  * or an invalid draft leaves the caller's suite untouched. Saved Run snapshots are never edited. */
 export function replaceQuestions(
@@ -11,18 +38,11 @@ export function replaceQuestions(
   const next = structuredClone({ ...suite, questions });
   for (const before of suite.questions) {
     const after = next.questions.find((q) => q.id === before.id);
-    const scoreStructureChanged =
-      before.type === "score" &&
-      after?.type === "score" &&
-      (before.criteria.length !== after.criteria.length ||
-        (JSON.stringify(before.criteria) !== JSON.stringify(after.criteria) &&
-          JSON.stringify([...before.criteria].sort()) ===
-            JSON.stringify([...after.criteria].sort())));
     const clear =
       !after ||
       before.type !== after.type ||
       structuralIds.includes(before.id) ||
-      scoreStructureChanged;
+      scoreStructureChanged(before, after);
     for (const c of next.cases) {
       const expected = c.expectations[before.id];
       if (

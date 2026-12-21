@@ -1,3 +1,4 @@
+import type { TokenCoverage } from "./run-resources.js";
 import type { metrics } from "./questions.js";
 export interface ExpectedAnswer {
   value: boolean | string | number;
@@ -94,6 +95,8 @@ export interface RunSummary {
   sequence: number;
   definition: RunDefinitionFingerprint;
   questions: Pick<Question, "id" | "name" | "type">[];
+  tokenCoverage?: TokenCoverage;
+  recordedRequests?: number;
   metrics: ReturnType<typeof metrics>;
   questionMetrics: Record<string, ReturnType<typeof metrics>>;
 }
@@ -159,6 +162,7 @@ export interface EvaluationSummary {
     outcome: "running" | "complete" | "partial" | "failed";
     createdAt: string;
     metrics: ReturnType<typeof metrics>;
+    questionMetrics?: RunSummary["questionMetrics"];
   } | null;
 }
 export interface NoulQuestion {

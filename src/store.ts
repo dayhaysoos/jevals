@@ -1,3 +1,5 @@
+import { runResources } from "./run-resources.js";
+import { savedDefinition } from "./evaluation-summary.js";
 import { rankingQuery } from "./run-ranking.js";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -25,7 +27,7 @@ import {
   type SnapshotEvaluation,
 } from "./snapshots.js";
 // Bump when derived metrics or projection shape change; historical JSON stays untouched.
-const projectionVersion = 6;
+const projectionVersion = 8;
 export class Store {
   readonly db: DatabaseSync;
   constructor(path: string, options: { starter?: boolean } = {}) {
@@ -162,6 +164,7 @@ export class Store {
     }
   }
   private projectRun(run: Run, position: number) {
+    const resources = runResources(run);
     const summary: RunSummary = {
       id: run.id,
       evaluationId: run.evaluationId!,
@@ -178,6 +181,8 @@ export class Store {
         name,
         type,
       })),
+      tokenCoverage: resources.coverage,
+      recordedRequests: resources.recordedRequests,
       metrics: metrics(run),
       questionMetrics: questionMetrics(run),
     };
@@ -491,16 +496,7 @@ export class Store {
           ? JSON.parse(String(latestRow.json))
           : undefined;
         return {
-          id: e.id,
-          archivedAt: e.archivedAt ?? null,
-          name: e.suite.name,
-          questionCount: e.suite.questions?.length ?? 1,
-          questionTypes: [
-            ...new Set(e.suite.questions?.map((q) => q.type) ?? ["noul"]),
-          ],
-          caseCount: e.suite.cases.length,
-          updatedAt: e.updatedAt,
-          revision: e.revision,
+          ...savedDefinition(e),
           latestRun: latest
             ? {
                 id: latest.id,

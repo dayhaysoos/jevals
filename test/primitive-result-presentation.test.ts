@@ -6,6 +6,10 @@ import {
   primitiveResultsMarkup,
 } from "../src/primitive-result-presentation.js";
 import { metrics, questionResults } from "../src/questions.js";
+import {
+  savedCaseMarkup,
+  inputPreview,
+} from "../src/saved-case-presentation.js";
 import type { Answer, RunView } from "../src/types.js";
 
 function run(type: "choice" | "score"): RunView {
@@ -92,6 +96,47 @@ function run(type: "choice" | "score"): RunView {
   };
 }
 
+test("saved State fields keep their labels and extra JSON in every inspector", () => {
+  const saved = run("score");
+  saved.suite.stateSchema = [
+    {
+      key: "text",
+      label: "Customer <message>",
+      type: "long-text",
+      required: true,
+      defaultValue: "",
+    },
+  ];
+  const c = saved.suite.cases[0];
+  c.state = JSON.stringify({
+    extra: { ticket: 7 },
+    text: "<help>",
+    nested: [false, 0],
+    active: false,
+    count: 0,
+  });
+  assert.equal(inputPreview(c), "<help>");
+  for (const view of ["diagnosis", "inspector"] as const) {
+    const html = savedCaseMarkup(saved, c.state, view);
+    assert.match(html, /Customer &lt;message&gt;/);
+    assert.match(html, /&lt;help&gt;/);
+    assert.match(html, /\{&quot;ticket&quot;:7\}/);
+    assert.match(html, /\[false,0\]/);
+    assert.match(html, /<dd>false<\/dd>/);
+    assert.match(html, /<dd>0<\/dd>/);
+    assert.match(
+      savedCaseMarkup(saved, "Notes <here>", view),
+      /Notes &lt;here&gt;/,
+    );
+    const long = savedCaseMarkup(
+      saved,
+      JSON.stringify({ text: "x".repeat(421) }),
+      view,
+    );
+    assert.equal(long.includes("Show full value"), view === "inspector");
+  }
+});
+
 test("Choice results lead with returned values and select the weakest case", () => {
   const value = run("choice");
   const rows = questionResults(value, "kind");
@@ -135,4 +180,33 @@ test("Score results expose direction, tolerance, and the worst case", () => {
 
 test("result labels turn stored identifiers into readable labels", () => {
   assert.equal(friendlyResultLabel("mixed_or_unclear"), "Mixed or Unclear");
+});
+
+test("explicit Score and Choice inspections wait for that Case without substituting a different row", () => {
+  for (const kind of ["score", "choice"] as const) {
+    const value = run(kind);
+    const question = value.suite.questions[0];
+    if (question.type === "noul") throw Error("unexpected fixture");
+    const inspect = () =>
+      primitiveResultsMarkup(
+        value,
+        question,
+        questionResults(value, "kind"),
+        metrics(value, "kind"),
+        "review",
+      );
+    const later = value.results.pop()!;
+    value.status = "running";
+    assert.match(
+      inspect(),
+      /id="primitive-inspector-title">Review case<.*Waiting for this case/,
+    );
+    assert.doesNotMatch(inspect(), /selected-result-row/);
+    value.status = "failed";
+    assert.match(inspect(), /This case result is unavailable/);
+    value.results.push(later);
+    value.status = "complete";
+    assert.match(inspect(), /id="primitive-inspector-title">Review case</);
+    assert.doesNotMatch(inspect(), /Waiting for this case/);
+  }
 });

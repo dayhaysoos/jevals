@@ -337,9 +337,21 @@ test("summary backfill is idempotent and recovery preserves historical definitio
       store.history("e").runs[0].definition.questions.judgment.instructions,
       /^[a-f0-9]{64}$/,
     );
+    assert.equal(store.history("e").runs[0].recordedRequests, 0);
+    assert.deepEqual(store.history("e").runs[0].tokenCoverage, {
+      cases: suite.cases.length,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    });
     const json = store.db
       .prepare("SELECT json FROM run_summaries ORDER BY position")
       .all();
+    // A pre-coverage summary is re-derived from the immutable Run.
+    store.db.exec(
+      "UPDATE run_summaries SET version=6, json=json_remove(json,'$.tokenCoverage') WHERE run_id='finished';" +
+        "UPDATE run_summaries SET version=7, json=json_remove(json,'$.recordedRequests') WHERE run_id='interrupted'",
+    );
     connection.close();
     connection = openDatabase(path, "server");
     store = connection.store;

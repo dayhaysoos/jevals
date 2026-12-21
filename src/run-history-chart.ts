@@ -1,9 +1,9 @@
+import { resultsPath } from "./workbench-location.js";
 import * as Plot from "@observablehq/plot";
 import type { RunHistoryPresentation } from "./run-history-presentation.js";
 import type { RunSummary } from "./types.js";
-
-export type ResourceMetric =
-  "cost" | "inputTokens" | "outputTokens" | "totalTokens" | "latencyMs";
+import { measuredResource, type ResourceMetric } from "./run-resources.js";
+export type { ResourceMetric } from "./run-resources.js";
 
 interface ResourceDatum {
   run: RunSummary;
@@ -61,6 +61,7 @@ export interface RunHistoryChartOptions {
   resources: HTMLElement;
   presentation: RunHistoryPresentation;
   selectedId?: string;
+  selectedQuestionId?: string;
   evaluationId: string;
   resourceMetric: ResourceMetric;
   onSelect: (
@@ -75,6 +76,10 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
   const { runs, overview, selected, markers, segments, statusRows, showBest } =
     options.presentation;
   const byId = new Map(runs.map((run) => [run.id, run]));
+  const runTick = (value: number) => {
+    const run = runs[value - 1];
+    return run ? `#${options.presentation.numberFor(run.id)}` : "";
+  };
   const render = () => {
     const activeLink = (
       document.activeElement as Element | null
@@ -90,8 +95,16 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
         options.resources.clientWidth ||
         620,
     );
-    const href = (runId: string) =>
-      `/evaluations/${encodeURIComponent(options.evaluationId)}/results?run=${encodeURIComponent(runId)}`;
+    const href = (runId: string) => {
+      const questions = byId.get(runId)?.questions;
+      const selected =
+        questions?.findIndex((q) => q.id === options.selectedQuestionId) ?? -1;
+      return resultsPath(
+        options.evaluationId,
+        runId,
+        selected > 0 ? options.selectedQuestionId : undefined,
+      );
+    };
     const qualityPlot = (
       container: HTMLElement | undefined,
       data: RunHistoryPresentation["overview"],
@@ -113,7 +126,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
           domain: [1, Math.max(1, runs.length)],
           label: "Saved run →",
           ticks: Math.min(10, runs.length),
-          tickFormat: (value) => `#${value}`,
+          tickFormat: runTick,
         },
         y: {
           domain: [0, 1],
@@ -248,9 +261,12 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
     });
     options.status.replaceChildren(status);
 
+    let gap = 0;
     const resourceRows: ResourceDatum[] =
       options.presentation.tableRows.flatMap(({ run, index, resources }) => {
-        const value = resources[options.resourceMetric];
+        const value = measuredResource(resources, options.resourceMetric);
+        // Do not join two measured points across a Run with missing usage.
+        if (value === null) gap++;
         return value === null
           ? []
           : [
@@ -259,8 +275,8 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
                 runId: run.id,
                 index,
                 value,
-                segment: segments[run.id],
-                label: `${resourceLabel(options.resourceMetric)}: ${formatResource(options.resourceMetric, value)} · run ${index} · ${new Date(run.createdAt).toLocaleString()}`,
+                segment: `${segments[run.id]}-${gap}`,
+                label: `${resourceLabel(options.resourceMetric)}: ${formatResource(options.resourceMetric, value)} · run ${options.presentation.numberFor(run.id)} · ${new Date(run.createdAt).toLocaleString()}`,
               },
             ];
       });
@@ -276,7 +292,7 @@ export function mountRunHistoryCharts(options: RunHistoryChartOptions) {
         domain: [1, Math.max(1, runs.length)],
         label: "Saved run →",
         ticks: Math.min(10, runs.length),
-        tickFormat: (value) => `#${value}`,
+        tickFormat: runTick,
       },
       y: {
         label: resourceLabel(options.resourceMetric),

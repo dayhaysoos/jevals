@@ -1,3 +1,4 @@
+import { upsertCase, removeCase } from "./case-authoring.js";
 import {
   replaceQuestions,
   upsertQuestion,
@@ -31,6 +32,7 @@ interface Context {
 }
 interface Hooks {
   workspace: EvaluationWorkspace;
+  startRun: (id: string, signal?: AbortSignal) => Promise<{ id: string }>;
   authoringDialog?: (kind: "question" | "case" | "close") => Promise<void>;
   creationDialog: (action: "open" | "close") => Promise<void>;
   changed: () => Promise<void>;
@@ -397,9 +399,7 @@ export function tools(hooks: Hooks): Tool[] {
             normalizeCase(i.case as SnapshotCase),
             suite.questions,
           );
-          const index = suite.cases.findIndex((item) => item.id === c.id);
-          if (index < 0) suite.cases.push(c);
-          else suite.cases[index] = c;
+          upsertCase(suite, c);
         }),
       false,
     ),
@@ -412,9 +412,8 @@ export function tools(hooks: Hooks): Tool[] {
       ),
       async (i, s) =>
         mutation(i, s, (suite) => {
-          const index = suite.cases.findIndex((c) => c.id === i.caseId);
-          if (index < 0) throw Error("Case not found.");
-          suite.cases.splice(index, 1);
+          if (typeof i.caseId !== "string") throw Error("Case not found.");
+          removeCase(suite, i.caseId);
         }),
       false,
     ),
@@ -424,14 +423,7 @@ export function tools(hooks: Hooks): Tool[] {
       schema(id, ["evaluationId"]),
       async (i, s) => {
         path(i);
-        if (!hooks.workspace.canMutate(String(i.evaluationId)))
-          throw Error("Save pending UI edits before running.");
-        const run = await api(
-          "/api/runs",
-          "POST",
-          { evaluationId: i.evaluationId },
-          s,
-        );
+        const run = await hooks.startRun(String(i.evaluationId), s);
         await hooks.changed();
         return run;
       },
