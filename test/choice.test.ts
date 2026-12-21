@@ -68,7 +68,7 @@ const choice = {
 function run(raw: unknown, s = suite()): Run {
   const answers = decodeAnswers(s, s.cases[0], raw);
   const error = Object.values(answers).some((a) => a.error)
-    ? "One or more question answers are invalid."
+    ? "One or more primitive answers are invalid."
     : null;
   return {
     id: "r",

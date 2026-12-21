@@ -1,7 +1,11 @@
 /** Owns disclosure lifetimes, safe deferred rendering, and focus restoration.
  * DOM adapters choose markup/placement; native close and toggle events own dismissal. */
 export class Disclosures {
-  private active = new Map<HTMLElement, string>();
+  private active = new Map<
+    HTMLElement,
+    { triggerId: string; unsaved?: () => boolean }
+  >();
+  private resumeNavigation?: () => void;
   private bound = new WeakSet<HTMLElement>();
   private deferred = false;
   constructor(private render: () => void) {
@@ -9,8 +13,25 @@ export class Disclosures {
       setTimeout(() => this.flush(), 0);
     });
   }
-  get pending(): boolean {
-    return this.deferred;
+  /** The latest data is already in memory. A field can delay display
+   * until blur without asking the workbench to fetch it again. */
+  backgroundUpdate() {
+    if (this.blocked()) return;
+    const active = document.activeElement;
+    const control = active?.matches(
+      ".results select[id], .results [data-results-view], .history-pagination button[id]",
+    )
+      ? active.id
+      : undefined;
+    if (!control && active?.matches("input,textarea,select")) {
+      this.defer();
+      return;
+    }
+    this.clear();
+    this.render();
+    // Keep a focused picker or grid control through evidence and column reads.
+    if (control)
+      document.getElementById(control)?.focus({ preventScroll: true });
   }
   defer(): void {
     this.deferred = true;
@@ -23,12 +44,34 @@ export class Disclosures {
     this.defer();
     return true;
   }
-  open(surface: HTMLElement, trigger: HTMLElement): void {
+  /** Native Back and Forward already moved the address. Wait for the
+   * last dismissal and read only the most recent destination. */
+  deferNavigation(resume: () => void) {
+    if (!this.active.size) return false;
+    this.resumeNavigation = resume;
+    return true;
+  }
+
+  cancelNavigation() {
+    this.resumeNavigation = undefined;
+  }
+
+  hasUnsavedInput() {
+    for (const [surface, { unsaved }] of this.active)
+      if (this.shown(surface) && unsaved?.()) return true;
+    return false;
+  }
+
+  open(
+    surface: HTMLElement,
+    trigger: HTMLElement,
+    unsaved?: () => boolean,
+  ): void {
     if (this.active.has(surface) && this.shown(surface)) return;
     if (!this.bound.has(surface)) {
       this.bound.add(surface);
       const closed = () => {
-        const id = this.active.get(surface);
+        const id = this.active.get(surface)?.triggerId;
         // Native events are queued; an earlier close must not dismiss a reopened surface.
         if (id === undefined || this.shown(surface)) return;
         this.active.delete(surface);
@@ -38,7 +81,12 @@ export class Disclosures {
           document.activeElement === document.body ||
           document.activeElement?.id === id;
         this.flush(restore);
-        if (restore && !this.active.size) document.getElementById(id)?.focus();
+        if (!this.active.size) {
+          if (restore) document.getElementById(id)?.focus();
+          const resume = this.resumeNavigation;
+          this.resumeNavigation = undefined;
+          resume?.();
+        }
       };
       if (surface instanceof HTMLDialogElement) {
         surface.addEventListener("keydown", (event) => {
@@ -106,7 +154,7 @@ export class Disclosures {
           if ((event as ToggleEvent).newState === "closed") closed();
         });
     }
-    this.active.set(surface, trigger.id);
+    this.active.set(surface, { triggerId: trigger.id, unsaved });
     try {
       if (surface instanceof HTMLDialogElement) surface.showModal();
       else surface.showPopover();

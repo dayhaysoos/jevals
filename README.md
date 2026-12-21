@@ -1,10 +1,10 @@
 # jevals
 
-A local workbench for testing [Jev](https://docs.typesafe.ai/introduction) questions against examples with expected answers. Create evaluations, run them, and compare saved results.
+A local workbench for testing [Jev](https://docs.typesafe.ai/introduction) primitives against examples with expected answers. Create evaluations, run them, and compare saved results.
 
 Supports **Noul** (yes/no), **Choice** (select an option), **Score** (an ordered rubric), and combinations of all three.
 
-Add questions and cases in focused forms. Small field labels show the corresponding SDK request fields; prefilled case values stay editable below your expected answers.
+Add primitives and cases in focused forms. Small field labels show the corresponding SDK request fields; TypeSafe calls the primitive collection `questions`. Prefilled case values stay editable below your expected answers.
 
 ## Get started
 
@@ -45,10 +45,10 @@ Adds seven example evaluations covering sandwich classification, minifridges, pe
 
 ## Basic workflow
 
-1. Create a Jeval and add questions in **Definition**.
+1. Create a Jeval and add primitives in **Definition**.
 2. Add examples in **Cases**. Each expected answer is the answer you believe is correct, with a short explanation.
 3. **Save changes**, then **Run evaluation**.
-4. Inspect **Results** and compare previous runs in **Runs**.
+4. Use **Results** to compare run history, diagnose cases, and inspect a selected run’s detailed outputs and traces.
 
 Define a state schema to generate case forms, or enter plain text or JSON. Use **Glossary** in the sidebar for terminology.
 

@@ -56,11 +56,9 @@ export async function startWorkbench(
     app.use((req, res, next) => {
       const localHosts = new Set(["localhost", "127.0.0.1"]);
       if (!localHosts.has(req.hostname)) {
-        res
-          .status(403)
-          .json({
-            error: "Use the local Jevals URL to access this workbench.",
-          });
+        res.status(403).json({
+          error: "Use the local Jevals URL to access this workbench.",
+        });
         return;
       }
       if (req.headers.origin) {
@@ -76,11 +74,9 @@ export async function startWorkbench(
           )
             throw Error();
         } catch {
-          res
-            .status(403)
-            .json({
-              error: "Requests must originate from this local workbench.",
-            });
+          res.status(403).json({
+            error: "Requests must originate from this local workbench.",
+          });
           return;
         }
       }
@@ -145,6 +141,27 @@ export async function startWorkbench(
       } catch (error) {
         res.status(400).json({ error: (error as Error).message });
       }
+    });
+    app.get("/api/evaluations/:id/noul-quality", (req, res) => {
+      const id = String(req.params.id);
+      if (!store.get(id)) {
+        res.status(404).json({ error: "Evaluation not found." });
+        return;
+      }
+      const questionId =
+        typeof req.query.question === "string" ? req.query.question : "";
+      const datasetKey =
+        typeof req.query.dataset === "string" ? req.query.dataset : "";
+      if (!questionId || !datasetKey) {
+        res.status(400).json({ error: "Provide a primitive and case set." });
+        return;
+      }
+      const history = store.noulQualityHistory(id, questionId, datasetKey);
+      if (!history) {
+        res.status(404).json({ error: "Noul quality history not found." });
+        return;
+      }
+      res.json(history);
     });
     app.get("/api/runs/:id/view", (req, res) => {
       const selected = store.selectedRun(String(req.params.id));
@@ -269,6 +286,7 @@ export async function startWorkbench(
       try {
         const accepted = executor!.start({
           evaluationId: req.body.evaluationId,
+          revision: req.body.evaluationId ? req.body.revision : undefined,
           suite: req.body.evaluationId ? undefined : decodeSuite(req.body),
         });
         // Accepted runs continue independently of the HTTP connection or tool cancellation.

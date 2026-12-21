@@ -70,7 +70,7 @@ test("Noul contract supports drafts but refuses unsupported types and incomplete
   assert.doesNotThrow(() => validateSuite(s));
   assert.throws(
     () => validateSuite(s, true),
-    /expected answer for every question/,
+    /expected answer for every primitive/,
   );
   s.questions![1] = {
     id: "second",

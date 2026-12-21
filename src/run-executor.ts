@@ -48,7 +48,7 @@ export class RunExecutor {
   }
   constructor(private readonly options: Options) {}
 
-  start(input: { evaluationId?: string; suite?: unknown }): {
+  start(input: { evaluationId?: string; revision?: number; suite?: unknown }): {
     id: string;
     finished: Promise<Run>;
   } {
@@ -66,6 +66,16 @@ export class RunExecutor {
         ? this.options.store.get(input.evaluationId)
         : this.options.store.first();
       if (!evaluation) throw Error("Evaluation not found.");
+      // Check the same snapshot that will be validated, saved and sent.
+      if (input.evaluationId && input.revision !== undefined) {
+        if (!Number.isSafeInteger(input.revision) || input.revision < 1)
+          throw Error("Provide a valid evaluation revision.");
+        if (input.revision !== evaluation.revision)
+          throw new RunRequestError(
+            409,
+            "The evaluation changed before the Run started. Review the latest revision and try again.",
+          );
+      }
       if (evaluation.archivedAt)
         throw Error("Restore this evaluation before running it.");
       suite = validateSuite(
@@ -75,6 +85,7 @@ export class RunExecutor {
       const errors = stateErrors(suite);
       if (errors.length) throw Error(errors.join("\n"));
     } catch (error) {
+      if (error instanceof RunRequestError) throw error;
       throw new RunRequestError(
         400,
         error instanceof Error ? error.message : "Invalid evaluation.",
@@ -184,7 +195,7 @@ export class RunExecutor {
             request,
             response,
             error: Object.values(answers).some((a) => a.error)
-              ? "One or more question answers are invalid."
+              ? "One or more primitive answers are invalid."
               : null,
             inputTokens: input,
             outputTokens: output,

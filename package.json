@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
     "build": "vite build && tsc -p tsconfig.build.json",
-    "test:browser": "npm run build && node --import tsx test/workbench.browser.mjs",
+    "test:browser": "npm run build && node --import tsx test/workbench.browser.mjs && node --import tsx test/results-workspace.browser.mjs",
+    "test:results-browser": "npm run build && node --import tsx test/results-workspace.browser.mjs",
     "preview": "JEVALS_SERVE_BUILD=1 tsx src/dev.ts",
     "seed": "tsx src/seed-examples.ts",
     "prepack": "npm run build",
@@ -33,9 +34,11 @@
     "public/fonts/Inter-OFL.txt"
   ],
   "dependencies": {
+    "@observablehq/plot": "^0.6.17",
     "@typesafe-ai/sdk": "^0.6.0",
     "dotenv": "^18.0.0",
-    "express": "^5.2.1"
+    "express": "^5.2.1",
+    "motion": "^13.4.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

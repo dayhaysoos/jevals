@@ -7,6 +7,51 @@ import {
   validateSchema,
 } from "../src/state-schema.js";
 import { seed } from "../src/seed.js";
+import { caseStateEdit } from "../src/case-authoring.js";
+
+test("Case edits preserve untouched state, including missing fields and line endings", () => {
+  const [food, definition] = seed.stateSchema!;
+  const fields = [food, { ...definition, required: false }];
+  const text = "First\r\nSecond\rThird";
+  const saved = JSON.stringify({ food: text, extra: { count: 1 } });
+  const edit = caseStateEdit(fields, saved);
+  assert.equal(edit.kind, "fields");
+  assert.deepEqual(edit.values, ["First\nSecond\nThird", ""]);
+  assert.equal(edit.apply(edit.values), saved);
+  assert.deepEqual(JSON.parse(edit.apply(["Changed", ""])), {
+    food: "Changed",
+    extra: { count: 1 },
+  });
+  assert.deepEqual(JSON.parse(edit.apply([edit.values[0], "Added"])), {
+    food: text,
+    definition: "Added",
+    extra: { count: 1 },
+  });
+  assert.equal(edit.apply(edit.values), saved);
+
+  const empty = caseStateEdit(fields, '{"food":"old","definition":""}');
+  assert.equal(empty.kind, "fields");
+  assert.deepEqual(JSON.parse(empty.apply(["new", ""])), {
+    food: "new",
+    definition: "",
+  });
+  const fresh = caseStateEdit(fields);
+  assert.equal(fresh.kind, "fields");
+  assert.equal(fresh.apply(fresh.values), initialState(fields));
+});
+
+test("plain text and fallback editors keep the original text until changed", () => {
+  for (const [fields, saved] of [
+    [[], "First\r\nSecond"],
+    [seed.stateSchema!, '{\r\n  "food": 42\r\n}'],
+  ] as const) {
+    const edit = caseStateEdit([...fields], saved);
+    assert.equal(edit.kind, "text");
+    assert.equal(edit.apply(edit.text), saved);
+    assert.equal(edit.apply("Changed"), "Changed");
+  }
+});
+
 test("new cases receive defaults without overwriting existing states", () => {
   const fields = structuredClone(seed.stateSchema!);
   const existing = seed.cases[0].state;

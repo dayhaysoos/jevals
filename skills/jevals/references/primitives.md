@@ -2,11 +2,11 @@
 
 Consult the live framework and tool schemas for exact input fields. These are authoring examples, not a substitute for discovered schemas.
 
-| Primitive | Authored question | Expected answer |
-| --- | --- | --- |
-| Noul | Does this food meet the supplied sandwich definition? | Boolean, with a rationale. The threshold converts the returned yes probability to yes/no. |
-| Choice | Classify its bread format as `sliced`, `split_roll`, or `neither`. | Exact option label, with a rationale. Descriptions explain each option. |
-| Score | How actionable is this bug report, from vague complaint to steps plus environment? | Numeric value on the zero-based ordered rubric, with a rationale and optional tolerance. |
+| Primitive | Authored question                                                                  | Expected answer                                                                           |
+| --------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Noul      | Does this food meet the supplied sandwich definition?                              | Boolean, with a rationale. The threshold converts the returned yes probability to yes/no. |
+| Choice    | Classify its bread format as `sliced`, `split_roll`, or `neither`.                 | Exact option label, with a rationale. Descriptions explain each option.                   |
+| Score     | How actionable is this bug report, from vague complaint to steps plus environment? | Numeric value on the zero-based ordered rubric, with a rationale and optional tolerance.  |
 
 ## Mixed sandwich classification
 

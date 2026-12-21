@@ -91,6 +91,15 @@ test("home, bounded history and selected judgments do not read full run records"
     );
     const selected = store.selectedRun("run-0", evaluation.id)!;
     assert.equal(selected.run.id, "run-0");
+    const quality = store.noulQualityHistory(
+      evaluation.id,
+      "judgment",
+      "same",
+    )!;
+    assert.equal(quality.runs.length, 35);
+    assert.equal(quality.runs[0].cases[0].expectedSupport, 0.8);
+    assert.ok(Math.abs(quality.runs[0].cases[0].brier! - 0.04) < 1e-10);
+    assert.equal(JSON.stringify(quality).includes("trace-marker"), false);
     assert.equal(fullRecordQueries, 0);
     assert.equal(JSON.stringify(first).includes("trace-marker"), false);
     assert.equal("suite" in first.runs[0], false);
@@ -105,6 +114,36 @@ test("home, bounded history and selected judgments do not read full run records"
       ).includes("request-trace-marker"),
     );
     assert.equal(store.trace("run-0", "other-case"), undefined);
+  } finally {
+    store.db.close();
+  }
+});
+test("hundreds of trace-free summaries can be collected through bounded pages", () => {
+  const store = new Store(":memory:");
+  try {
+    const evaluation = store.create(fixtureSuite());
+    for (let i = 0; i < 205; i++)
+      store.saveRun(
+        run(
+          `large-${String(i).padStart(3, "0")}`,
+          evaluation.id,
+          evaluation.suite,
+        ),
+      );
+    const summaries = [];
+    let cursor: number | undefined;
+    do {
+      const page = store.history(evaluation.id, cursor, 50);
+      summaries.push(...page.runs);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    assert.equal(summaries.length, 205);
+    assert.equal(new Set(summaries.map((item) => item.id)).size, 205);
+    assert.equal(JSON.stringify(summaries).includes("trace-marker"), false);
+    assert.deepEqual(
+      summaries.map((item) => item.sequence),
+      [...summaries.map((item) => item.sequence)].sort((a, b) => b - a),
+    );
   } finally {
     store.db.close();
   }
@@ -289,9 +328,30 @@ test("summary backfill is idempotent and recovery preserves historical definitio
     });
     assert.equal(store.history("e").runs.length, 2);
     assert.equal(store.history("e").runs[0].outcome, "failed");
+    assert.equal(store.history("e").runs[0].sequence, 2);
+    assert.match(
+      store.history("e").runs[0].definition.membership,
+      /^[a-f0-9]{64}$/,
+    );
+    assert.match(
+      store.history("e").runs[0].definition.questions.judgment.instructions,
+      /^[a-f0-9]{64}$/,
+    );
+    assert.equal(store.history("e").runs[0].recordedRequests, 0);
+    assert.deepEqual(store.history("e").runs[0].tokenCoverage, {
+      cases: suite.cases.length,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    });
     const json = store.db
       .prepare("SELECT json FROM run_summaries ORDER BY position")
       .all();
+    // A pre-coverage summary is re-derived from the immutable Run.
+    store.db.exec(
+      "UPDATE run_summaries SET version=6, json=json_remove(json,'$.tokenCoverage') WHERE run_id='finished';" +
+        "UPDATE run_summaries SET version=7, json=json_remove(json,'$.recordedRequests') WHERE run_id='interrupted'",
+    );
     connection.close();
     connection = openDatabase(path, "server");
     store = connection.store;

@@ -1,3 +1,5 @@
+import { runResources } from "./run-resources.js";
+import { savedDefinition } from "./evaluation-summary.js";
 import { rankingQuery } from "./run-ranking.js";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
@@ -10,8 +12,11 @@ import type {
   RunHistoryPage,
   RunView,
   SelectedRun,
+  NoulQualityHistory,
 } from "./types.js";
 import { metrics, questionMetrics, runOutcome } from "./questions.js";
+import { definitionFingerprint } from "./run-definition.js";
+import { qualityProjection, type RunQualityProjection } from "./run-quality.js";
 import {
   decodeSuite,
   decodeRun,
@@ -22,7 +27,7 @@ import {
   type SnapshotEvaluation,
 } from "./snapshots.js";
 // Bump when derived metrics or projection shape change; historical JSON stays untouched.
-const projectionVersion = 2;
+const projectionVersion = 8;
 export class Store {
   readonly db: DatabaseSync;
   constructor(path: string, options: { starter?: boolean } = {}) {
@@ -39,11 +44,19 @@ export class Store {
         dataset_key TEXT NOT NULL,
         version INTEGER NOT NULL,
         json TEXT NOT NULL,
-        view_json TEXT NOT NULL
+        view_json TEXT NOT NULL,
+        quality_json TEXT NOT NULL DEFAULT '{}'
       );
       CREATE INDEX IF NOT EXISTS summary_history ON run_summaries(evaluation_id, position DESC);
       CREATE INDEX IF NOT EXISTS summary_dataset ON run_summaries(evaluation_id, dataset_key);
     `);
+      const summaryColumns = this.db
+        .prepare("PRAGMA table_info(run_summaries)")
+        .all();
+      if (!summaryColumns.some((column) => column.name === "quality_json"))
+        this.db.exec(
+          "ALTER TABLE run_summaries ADD COLUMN quality_json TEXT NOT NULL DEFAULT '{}'",
+        );
       const columns = this.db.prepare("PRAGMA table_info(runs)").all();
       if (!columns.some((c) => c.name === "evaluation_id"))
         this.db.exec(
@@ -151,6 +164,7 @@ export class Store {
     }
   }
   private projectRun(run: Run, position: number) {
+    const resources = runResources(run);
     const summary: RunSummary = {
       id: run.id,
       evaluationId: run.evaluationId!,
@@ -160,11 +174,15 @@ export class Store {
       status: run.status,
       outcome: runOutcome(run),
       datasetKey: run.datasetKey,
+      sequence: position,
+      definition: definitionFingerprint(run.suite),
       questions: run.suite.questions.map(({ id, name, type }) => ({
         id,
         name,
         type,
       })),
+      tokenCoverage: resources.coverage,
+      recordedRequests: resources.recordedRequests,
       metrics: metrics(run),
       questionMetrics: questionMetrics(run),
     };
@@ -175,10 +193,11 @@ export class Store {
     this.db
       .prepare(
         `
-      INSERT INTO run_summaries(run_id,evaluation_id,position,dataset_key,version,json,view_json)
-      VALUES (?,?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET
+      INSERT INTO run_summaries(run_id,evaluation_id,position,dataset_key,version,json,view_json,quality_json)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET
       evaluation_id=excluded.evaluation_id, position=excluded.position, dataset_key=excluded.dataset_key,
-      version=excluded.version, json=excluded.json, view_json=excluded.view_json
+      version=excluded.version, json=excluded.json, view_json=excluded.view_json,
+      quality_json=excluded.quality_json
     `,
       )
       .run(
@@ -189,6 +208,7 @@ export class Store {
         projectionVersion,
         JSON.stringify(summary),
         JSON.stringify(view),
+        JSON.stringify(qualityProjection(run, position)),
       );
   }
   /** Cursor positions belong to immutable insert order; progress updates do not move runs. */
@@ -212,6 +232,36 @@ export class Store {
     return {
       runs: page.map((row) => JSON.parse(String(row.json))),
       nextCursor: rows.length > limit ? Number(page.at(-1)!.position) : null,
+    };
+  }
+  /** Read one primitive's compact case evidence without loading immutable trace records. */
+  noulQualityHistory(
+    evaluationId: string,
+    questionId: string,
+    datasetKey: string,
+  ): NoulQualityHistory | undefined {
+    const rows = this.db
+      .prepare(
+        `SELECT quality_json FROM run_summaries
+         WHERE evaluation_id=? AND dataset_key=? ORDER BY position`,
+      )
+      .all(evaluationId, datasetKey);
+    const runs = rows.flatMap((row) => {
+      const projection = JSON.parse(
+        String(row.quality_json),
+      ) as RunQualityProjection;
+      return projection[questionId] ? [projection[questionId]] : [];
+    });
+    if (!runs.length) return undefined;
+    const run = this.selectedRun(runs.at(-1)!.runId, evaluationId)?.run;
+    const question = run?.suite.questions.find(
+      (candidate) => candidate.id === questionId && candidate.type === "noul",
+    );
+    if (!question || question.type !== "noul") return undefined;
+    return {
+      question: { id: question.id, name: question.name, type: question.type },
+      datasetKey,
+      runs,
     };
   }
   /** Ranking uses every matching summary, never just the visible history page. */
@@ -446,16 +496,7 @@ export class Store {
           ? JSON.parse(String(latestRow.json))
           : undefined;
         return {
-          id: e.id,
-          archivedAt: e.archivedAt ?? null,
-          name: e.suite.name,
-          questionCount: e.suite.questions?.length ?? 1,
-          questionTypes: [
-            ...new Set(e.suite.questions?.map((q) => q.type) ?? ["noul"]),
-          ],
-          caseCount: e.suite.cases.length,
-          updatedAt: e.updatedAt,
-          revision: e.revision,
+          ...savedDefinition(e),
           latestRun: latest
             ? {
                 id: latest.id,
